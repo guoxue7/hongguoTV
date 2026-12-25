@@ -766,6 +766,10 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 }
             }
         }
+        cloudAccount.onAccountAccepted = {
+            // safe5: land on 「我的」 immediately with the new account applied.
+            if (library.isLoaded && screen == "catalog") switchTab(3)
+        }
         updater =
             AppUpdater(this) {
                 foreground &&
@@ -825,6 +829,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 tab = library.initialTab()
                 startupApplied = true
             }
+            if (!isDestroyed) AccountSettings.migrateSeriesAutoplay(this, library)
             if (!isDestroyed && foreground) {
                 showCatalog(load = true)
                 refreshAccountSection()

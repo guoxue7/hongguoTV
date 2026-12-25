@@ -27,6 +27,26 @@ internal object AccountSettings {
 
     fun appliedId(context: Context): String? = store(context).getString(APPLIED, null)
 
+    /**
+     * safe5 one-time migration: 「看完整部后自动接相关剧单下一部」 defaults ON.
+     * Rewrites every saved account snapshot once so a later account switch
+     * cannot restore the old OFF value; user changes after this are kept.
+     */
+    fun migrateSeriesAutoplay(context: Context, library: Library) {
+        val prefs = store(context)
+        if (prefs.getBoolean("series_autoplay_default_v1", false)) return
+        val edit = prefs.edit()
+        prefs.all.forEach { (key, value) ->
+            if (key == APPLIED || value !is String) return@forEach
+            val root = runCatching { JSONObject(value) }.getOrNull() ?: return@forEach
+            val lib = root.optJSONObject("library") ?: JSONObject().also { root.put("library", it) }
+            lib.put("seriesAutoplay", JSONObject().put("t", "b").put("v", true))
+            edit.putString(key, root.toString())
+        }
+        edit.putBoolean("series_autoplay_default_v1", true).apply()
+        library.seriesAutoplay = true
+    }
+
     fun markApplied(context: Context, id: String) {
         store(context).edit().putString(APPLIED, id).apply()
     }

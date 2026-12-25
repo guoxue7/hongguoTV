@@ -158,7 +158,7 @@ class AppUpdater(
                 when {
                     busy -> "处理中…"
                     ready -> "安装新版"
-                    available != null -> "下载新版"
+                    available != null -> "下载并安装"
                     else -> "检查更新"
                 }
             // Keep D-pad focus stable while the request runs; action methods reject duplicates.
@@ -204,7 +204,7 @@ class AppUpdater(
         )
         body.addView(
             TextView(activity).apply {
-                text = "自动检查只连 GitHub 官方；发现新版会先弹窗，确认后才下载安装，收藏与观看记录保留。"
+                text = "自动检查只连 GitHub 官方；发现新版会先弹窗，点「下载并安装」后一次完成下载与安装，收藏与观看记录保留。"
                 textSize = 13f
                 setTextColor(TvStyle.muted)
                 setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
@@ -325,7 +325,10 @@ class AppUpdater(
         }) {
             ready = true
             preferences.edit().putString("downloaded_update", cachedUpdate(update)).apply()
-            updateStatus("${update.versionName} 已下载并校验\n${update.notes}\n\n确认后由系统覆盖安装，保留本机记录。")
+            // safe5: download and install in one flow, no second confirmation.
+            updateStatus("${update.versionName} 已下载并校验，正在打开系统安装器…")
+            renderActions()
+            install()
         }
     }
 

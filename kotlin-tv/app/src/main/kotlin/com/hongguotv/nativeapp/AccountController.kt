@@ -232,6 +232,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private var draining = false
     private var dialog: AlertDialog? = null
     var onHistoryChanged: (() -> Unit)? = null
+    /** safe5: invoked after a switch/login is accepted so UI can land on 「我的」. */
+    var onAccountAccepted: (() -> Unit)? = null
 
     internal fun recommendationCredentials() = credentials?.takeIf { profile != null }
 
@@ -1042,7 +1044,11 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         draining = false
         changed()
         toast("已登录 ${account.nickname}")
-        refresh(showResult)
+        // safe5: switching completes in place; never reopen the account
+        // dialog afterwards (refresh(showResult=true) used to call show()).
+        dialog?.dismiss()
+        refresh(false)
+        onAccountAccepted?.invoke()
     }
 
     /** Called on the main thread; credentials never travel back to the phone. */
@@ -1231,7 +1237,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                 status = "已读取 ${rows.size} 部云端观看记录"
                 changed()
                 if (after != null) after()
-                else if (showResult) { toast(status); show() }
+                else if (showResult) toast(status)
             },
             {
                 changed()

@@ -23,7 +23,7 @@ jobs:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       # 版本号：versionName 手动改 kotlin-tv/app/build.gradle.kts 默认值；
-      # versionCode = 10063 + run_number，保证每次构建递增、可覆盖升级。
+      # versionCode = 10067 + run_number，保证每次构建递增、可覆盖升级。
       - name: Decode signing keystore from secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -42,14 +42,14 @@ jobs:
           HONGGUOTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           HONGGUOTV_RUN_NUMBER: ${{ github.run_number }}
         run: |
-          export HONGGUOTV_VERSION_CODE=$((10063 + HONGGUOTV_RUN_NUMBER))
+          export HONGGUOTV_VERSION_CODE=$((10067 + HONGGUOTV_RUN_NUMBER))
           ./gradlew :app:assembleRelease --console=plain
       - name: Package release assets and update.json
         id: pkg
         run: |
           set -euo pipefail
           VERSION=$(sed -n 's/.*versionName = .*?: "\([^"]*\)".*/\1/p' kotlin-tv/app/build.gradle.kts)
-          CODE=$((10063 + ${{ github.run_number }}))
+          CODE=$((10067 + ${{ github.run_number }}))
           APK="hongguo-$VERSION.apk"
           mkdir -p outputs
           cp kotlin-tv/app/build/platform/outputs/apk/release/app-universal-release.apk "outputs/$APK"
