@@ -429,6 +429,79 @@ class Library(context: Context) {
         else commit(prefs, batch.mapValues { (_, value) -> { value } })
     }
 
+    /** Local partitions that belong to the account in use (safe6). */
+    private val personalKeys = listOf(
+        "favorites", "later", "progress", "watched", "hidden", "searches",
+        "favoriteUpdates",
+    )
+
+    private fun homeKey(type: ContentType) = "home-${type.storedValue}"
+
+    /**
+     * Everything account-personalized kept locally: favorites, later,
+     * watch history/progress, watched/hidden marks, search history,
+     * favorite-update marks and the home catalog cache. Memory wins over
+     * disk so a switch captures the latest state even before writes land.
+     */
+    fun personalSnapshot(): Map<String, Any?> {
+        val values = mutableMapOf<String, Any?>()
+        if (isLoaded) {
+            val state = state()
+            values["favorites"] = LibraryDisk.series(state.favorites())
+            values["later"] = LibraryDisk.series(state.later())
+            values["progress"] = LibraryDisk.history(state.history())
+            values["watched"] = state.watched()
+            values["hidden"] = state.hidden()
+            values["searches"] = SearchHistory.encode(state.searches())
+            values["favoriteUpdates"] = LibraryDisk.updates(state.updates())
+            homes.forEach { (type, page) ->
+                values[homeKey(type)] =
+                    CatalogSnapshot.encode(page.items, page.hasMore, homeSavedAt[type] ?: 0L)
+            }
+        } else {
+            personalKeys.forEach { key -> prefs.all[key]?.let { values[key] = it } }
+            ContentType.entries.forEach { type ->
+                homePrefs.getString(homeKey(type), null)?.let { values[homeKey(type)] = it }
+            }
+        }
+        return values
+    }
+
+    /**
+     * Replace all local personalized data with another account's snapshot
+     * (empty map = a clean account). Queues every key, nulls included, so
+     * pending writes from the previous account cannot land afterwards.
+     * Settings in the index are preserved; they sync separately.
+     */
+    fun applyPersonal(values: Map<String, Any?>) {
+        val personal = personalKeys.associateWith { key -> values[key] }
+        val homeValues = ContentType.entries.associate { type ->
+            homeKey(type) to (values[homeKey(type)] as? String)
+        }
+        if (isLoaded) {
+            val settings = state().settings
+            index = LibraryDisk.decode(personal).also { it.settings = settings }
+            homes.clear()
+            homeSavedAt.clear()
+            val now = System.currentTimeMillis()
+            homeValues.forEach { (key, raw) ->
+                if (raw == null) return@forEach
+                val type = ContentType.entries.first { homeKey(it) == key }
+                CatalogSnapshot.decode(raw, now)?.let { page ->
+                    homes[type] = page
+                    homeSavedAt[type] =
+                        runCatching { org.json.JSONObject(raw).getLong("savedAt") }
+                            .getOrDefault(now)
+                }
+            }
+            writes.submit(personal.mapValues { (_, value) -> { value } })
+            homeWrites.submit(homeValues.mapValues { (_, value) -> { value } })
+        } else {
+            commit(prefs, personal.mapValues { (_, value) -> { value } })
+            commit(homePrefs, homeValues.mapValues { (_, value) -> { value } })
+        }
+    }
+
     fun snapshot() = state().snapshot()
 
     fun restore(incoming: BackupData, restoreSettings: Boolean) {

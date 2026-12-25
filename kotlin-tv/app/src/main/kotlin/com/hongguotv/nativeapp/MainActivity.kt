@@ -719,7 +719,26 @@ class MainActivity : Activity() {
                 openDetail(remote.series, true, cloudProgress = remote)
             }
         cloudAccount.onHistoryChanged = {
-            syncAccountSettings()
+            if (syncAccountSettings()) {
+                // safe6: personalized data was swapped with the account;
+                // drop every cached tab so 首页/我的/搜索 rebuild from the
+                // new account instead of showing the previous one's rows.
+                listOf(0, 3, 4, 5, 7, 8).forEach {
+                    tabState.remove(it)
+                    tabFocus.remove(it)
+                }
+                catalog = emptyList()
+                hasMore = false
+                page = 1
+                catalogFocus = ""
+                query = ""
+                searchDraft = null
+                favoriteBadges.clear()
+                homeUpdateCount = if (library.isLoaded) library.updatedFavorites() else 0
+                if (screen == "catalog" && library.isLoaded && tab == 0) showCatalog(load = true)
+                if (screen == "catalog" && library.isLoaded && tab == 7) showCatalog()
+                if (library.isLoaded && foreground) favoriteMonitor.check()
+            }
 settingsAccountStatus?.text = accountSettingsLabel()
             catalogShell?.setAccountLabel(if (cloudAccount.signedIn) cloudAccount.accountLabel else "登录账号")
             if (homeFeedIdentity != cloudAccount.recommendationIdentity) {
@@ -2400,15 +2419,16 @@ settingsAccountStatus?.text = accountSettingsLabel()
      * the previous account's settings and apply the new account's (a first
      * use inherits the current settings). Signed out uses the global set.
      */
-    private fun syncAccountSettings() {
+    /** Returns true when the account in use actually changed. */
+    private fun syncAccountSettings(): Boolean {
         val current = cloudAccount.currentAccountId ?: AccountSettings.GLOBAL
         val applied = AccountSettings.appliedId(this)
         if (applied == null) {
             AccountSettings.markApplied(this, current)
             AccountSettings.save(this, current, library)
-            return
+            return false
         }
-        if (applied == current) return
+        if (applied == current) return false
         AccountSettings.save(this, applied, library)
         val scaleBefore = InterfaceScale.read(this)
         if (!AccountSettings.load(this, current, library)) {
@@ -2418,6 +2438,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
         TvStyle.load(this)
         catalogShell = null
         if (InterfaceScale.read(this) != scaleBefore) recreate()
+        return true
     }
 
     private fun accountSettingsLabel() =

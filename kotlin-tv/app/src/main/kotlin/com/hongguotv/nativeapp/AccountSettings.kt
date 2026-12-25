@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -60,6 +61,8 @@ internal object AccountSettings {
                 is Long -> JSONObject().put("t", "l").put("v", value)
                 is Float -> JSONObject().put("t", "f").put("v", value.toDouble())
                 is String -> JSONObject().put("t", "s").put("v", value)
+                is Set<*> -> JSONObject().put("t", "set")
+                    .put("v", JSONArray(value.filterIsInstance<String>()))
                 else -> null
             }
             if (cell != null) out.put(key, cell)
@@ -78,6 +81,10 @@ internal object AccountSettings {
                 "l" -> cell.optLong("v")
                 "f" -> cell.optDouble("v").toFloat()
                 "s" -> cell.optString("v")
+                "set" -> cell.optJSONArray("v")?.let { array ->
+                    (0 until array.length()).mapNotNull { array.optString(it).ifBlank { null } }
+                        .toSet()
+                } ?: emptySet<String>()
                 else -> null
             }
         }
@@ -87,6 +94,7 @@ internal object AccountSettings {
     /** Save the live settings as [id]'s snapshot. */
     fun save(context: Context, id: String, library: Library) {
         val root = JSONObject().put("library", encode(library.settingsSnapshot()))
+            .put("personal", encode(library.personalSnapshot()))
         files.forEach { name ->
             root.put(name, encode(context.getSharedPreferences(name, Context.MODE_PRIVATE).all))
         }
@@ -99,8 +107,21 @@ internal object AccountSettings {
      * current live settings for that account.
      */
     fun load(context: Context, id: String, library: Library): Boolean {
-        val raw = store(context).getString(id, null) ?: return false
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return false
+        val raw = store(context).getString(id, null)
+        if (raw == null) {
+            // safe6: a first-use account inherits settings but never the
+            // previous account's history/favorites/searches/home cache.
+            library.applyPersonal(emptyMap())
+            return false
+        }
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+        if (root == null) {
+            library.applyPersonal(emptyMap())
+            return false
+        }
+        // Snapshots saved before safe6 have no personal section: treat as a
+        // clean account rather than leaking the previous account's data.
+        library.applyPersonal(decode(root.optJSONObject("personal")))
         library.applySettings(decode(root.optJSONObject("library")))
         files.forEach { name ->
             val values = decode(root.optJSONObject(name))
