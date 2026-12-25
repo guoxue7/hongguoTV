@@ -719,7 +719,8 @@ class MainActivity : Activity() {
                 openDetail(remote.series, true, cloudProgress = remote)
             }
         cloudAccount.onHistoryChanged = {
-            settingsAccountStatus?.text = accountSettingsLabel()
+settingsAccountStatus?.text = accountSettingsLabel()
+            catalogShell?.setAccountLabel(if (cloudAccount.signedIn) cloudAccount.accountLabel else "登录账号")
             if (homeFeedIdentity != cloudAccount.recommendationIdentity) {
                 homeFeedState.refresh(resetRecommendations = true)
                 homeFeedIdentity = cloudAccount.recommendationIdentity
@@ -1175,7 +1176,7 @@ class MainActivity : Activity() {
         invalidatePage()
         screen = "catalog"
         releaseCatalogViews()
-        val shell = catalogShell?.takeIf { it.parent === root } ?: CatalogShell(this, phone = { anchor -> phoneConsole.show(anchor) }) { next -> switchTab(next) }.also {
+        val shell = catalogShell?.takeIf { it.parent === root } ?: CatalogShell(this, phone = { anchor -> phoneConsole.show(anchor) }, account = { cloudAccount.show() }) { next -> switchTab(next) }.also {
             root.removeAllViews()
             root.setBackgroundColor(TvStyle.background)
             root.addView(it, FrameLayout.LayoutParams(-1, -1))
@@ -1183,6 +1184,7 @@ class MainActivity : Activity() {
         }
         shell.clearBody()
         shell.select(tab)
+        shell.setAccountLabel(if (cloudAccount.signedIn) cloudAccount.accountLabel else "登录账号")
         nav.addAll(shell.navigation)
         val container = shell.body
         if (tab != 0 && tab != 8 && foreground && library.isLoaded && !favoriteMonitor.running)
@@ -2495,20 +2497,7 @@ class MainActivity : Activity() {
                         setPadding(0, 0, 0, dp(16))
                     })
                     lateinit var updates: TextView
-                    updates = setting("检查更新") { updater.show(updates) }
-                    lateinit var route: TextView
-                    route = setting("更新线路  ·  ${updater.updateRoute.label}") {
-                        tvTools.choose(
-                            title = "更新线路",
-                            labels = AppUpdateRoute.entries.map { it.label },
-                            anchor = route,
-                            onChoice = { index ->
-                                updater.updateRoute = AppUpdateRoute.entries[index]
-                                route.text = "更新线路  ·  ${updater.updateRoute.label}"
-                            },
-                            selected = updater.updateRoute.ordinal,
-                        )
-                    }
+                    updates = setting("手动检查更新") { updater.checkNow(updates) }
                 }
                 1 -> {
                     lateinit var qualityButton: TextView
@@ -2585,8 +2574,8 @@ class MainActivity : Activity() {
                 }
                 4 -> {
                     lateinit var about: TextView
-                    about = setting("关于hongguoTV") {
-                        tvTools.info("关于hongguoTV", "hongguoTV · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
+                    about = setting("关于红果") {
+                        tvTools.info("关于红果", "红果 · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
                     }
                     lateinit var license: TextView
                     license = setting("开源许可") {
@@ -3902,6 +3891,14 @@ class MainActivity : Activity() {
         val guard = PlaybackSyncGuard()
         return object : AnalyticsListener {
             private var bufferingStartedAt: Long? = null
+
+            // 片源确为 HDR（PQ/HLG）才升级窗口 HDR 模式；SDR 回落广色域，避免强制 HDR 洗色。
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+            ) {
+            }
 
             override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
                 if (player !== p) return
@@ -5459,24 +5456,58 @@ class MainActivity : Activity() {
     }
 
     private fun finishSeason(current: Detail): Boolean {
-        val next = nextSeasonWork ?: return false
         if (!foreground || seasonSuppressed || !library.seasonAutoplay || !library.autoNext ||
             sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
-        val token = seasonGeneration
-        playbackText.text = "正在加载下一季…"
-        work({ repository.detail(next.series) }, { result ->
-            if (token == seasonGeneration && foreground && !seasonSuppressed) {
+        val next = nextSeasonWork
+        if (next != null) {
+            val token = seasonGeneration
+            playbackText.text = "正在加载下一季…"
+            work({ repository.detail(next.series) }, { result ->
+                if (token == seasonGeneration && foreground && !seasonSuppressed) {
+                    detailCloudProgress = null
+                    detail = result
+                    episodeIndex = 0
+                    group = 0
+                    playEpisode(0, 0, true)
+                }
+            }, { if (token == seasonGeneration) {
+                cancelNextSeason()
+                playbackText.text = "下一季暂时无法加载，请稍后手动选择"
+                showPanel()
+            } })
+            return true
+        }
+        // Pre-resolution (offerNextSeason) may not have run or finished: look up now.
+        seasonPending = true
+        val token = ++seasonGeneration
+        playbackText.text = "正在查找下一季…"
+        work({
+            RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) {
+                repository.related(it)
+            }?.let { repository.detail(it.series) }
+        }, { result ->
+            if (token != seasonGeneration) return@work
+            seasonPending = false
+            if (!foreground || seasonSuppressed || !library.seasonAutoplay || !library.autoNext ||
+                sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return@work
+            if (result != null) {
                 detailCloudProgress = null
                 detail = result
                 episodeIndex = 0
                 group = 0
                 playEpisode(0, 0, true)
+            } else if (!finishSeries(current)) {
+                playbackText.text = "本集已结束"
+                showPanel()
             }
-        }, { if (token == seasonGeneration) {
-            cancelNextSeason()
-            playbackText.text = "下一季暂时无法加载，请稍后手动选择"
-            showPanel()
-        } })
+        }, {
+            if (token != seasonGeneration) return@work
+            seasonPending = false
+            if (!finishSeries(current)) {
+                playbackText.text = "本集已结束"
+                showPanel()
+            }
+        })
         return true
     }
 

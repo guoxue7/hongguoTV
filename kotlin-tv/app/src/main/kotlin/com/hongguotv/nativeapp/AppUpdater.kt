@@ -85,7 +85,7 @@ class AppUpdater(
                     val last = preferences.getLong("last_attempt", 0)
                     val update = available
                     when {
-                        update != null && !ready && now >= retryAfter -> download()
+                        update != null && !ready && now >= retryAfter && dialog == null -> show(anchor)
                         !ready && (now < last || now - last >= 6 * 60 * 60 * 1000L) -> check()
                     }
                 }
@@ -184,7 +184,7 @@ class AppUpdater(
         body.addView(statusView)
         body.addView(
             CheckBox(activity).apply {
-                text = "自动检查并下载更新"
+                text = "自动检查更新（GitHub 官方）"
                 setTextColor(TvStyle.text)
                 buttonTintList = android.content.res.ColorStateList(
                     arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
@@ -203,7 +203,7 @@ class AppUpdater(
         )
         body.addView(
             TextView(activity).apply {
-                text = "后台检查与下载不会弹窗或打断浏览。请在此处主动安装新版，收藏与观看记录保留。"
+                text = "自动检查只连 GitHub 官方；发现新版会先弹窗，确认后才下载安装，收藏与观看记录保留。"
                 textSize = 13f
                 setTextColor(TvStyle.muted)
                 setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
@@ -275,6 +275,8 @@ class AppUpdater(
             }
     }
 
+    fun checkNow(from: View?) { anchor = from; if (dialog == null) show(from); check() }
+
     private fun check() {
         if (busy || !active || !idle()) return
         preferences.edit().putLong("last_attempt", System.currentTimeMillis()).apply()
@@ -300,7 +302,7 @@ class AppUpdater(
                 updateStatus(
                     "发现 ${update.versionName} · ${"%.1f".format(update.size/1048576.0)} MB\n${update.notes}"
                 )
-                if (auto || dialog != null) download()
+                if (dialog == null) show(anchor) // 弹窗提示，用户确认后才下载
             }
         }
     }

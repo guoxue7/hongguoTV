@@ -15,11 +15,23 @@ import android.widget.TextView
 internal interface HandlesHorizontalKeys
 
 /** Fixed navigation rail. Content geometry never changes when the rail gains focus. */
-internal class CatalogShell(context: Context, private val phone: (View) -> Unit = {}, private val navigate: (Int) -> Unit) : LinearLayout(context) {
+internal class CatalogShell(
+    context: Context,
+    private val phone: (View) -> Unit = {},
+    private val account: (View) -> Unit = {},
+    private val navigate: (Int) -> Unit,
+) : LinearLayout(context) {
     val body = LinearLayout(context).apply { orientation = VERTICAL }
     private val rail = LinearLayout(context).apply { orientation = VERTICAL }
     private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 9 to "扫码", 6 to "设置")
     private val buttons = mutableListOf<TextView>()
+    private lateinit var accountButton: TextView
+    private val focusables: List<TextView> get() = buttons + accountButton
+
+    /** 侧栏下部账号入口：显示当前昵称，未登录显示「登录账号」。 */
+    fun setAccountLabel(label: String) {
+        if (::accountButton.isInitialized) accountButton.text = label
+    }
     private var remembered: View? = null
     private var selectedDestination = 0
     val navigation: List<TextView>
@@ -38,7 +50,7 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
         rail.addView(ImageView(context).apply {
             setImageResource(R.drawable.brand_mark)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "hongguoTV"
+            contentDescription = "红果"
             isFocusable = false
             (drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = false
         }, LayoutParams(-1, dp(if (compact) 40 else 56)).apply { bottomMargin = dp(if (compact) 12 else 24) })
@@ -67,6 +79,26 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
             buttons += button
             rail.addView(button, LayoutParams(-1, dp(if (compact) 28 else 38)).apply { bottomMargin = dp(if (compact) 2 else 6) })
         }
+        accountButton = TextView(context).apply {
+            id = View.generateViewId()
+            text = "登录账号"
+            contentDescription = "切换或登录账号"
+            textSize = if (compact) 13f else 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            isFocusable = true
+            isClickable = true
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(if (compact) 6 else 10), dp(8), dp(if (compact) 6 else 10))
+            compoundDrawablePadding = dp(9)
+            setCompoundDrawablesWithIntrinsicBounds(TvGlyph(3, dp(18), TvStyle.muted), null, null, null)
+            setOnFocusChangeListener { _, _ -> paintNavigation(this) }
+            setOnClickListener { account(this) }
+            paintNavigation(this)
+        }
+        rail.addView(accountButton, LayoutParams(-1, dp(if (compact) 32 else 44)).apply {
+            topMargin = dp(if (compact) 4 else 10)
+        })
         val railScroll = ScrollView(context).apply {
             isFillViewport = true
             isFocusable = false
@@ -124,12 +156,12 @@ internal class CatalogShell(context: Context, private val phone: (View) -> Unit 
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val focused = findFocus()
-        val index = buttons.indexOf(focused)
+        val index = focusables.indexOf(focused)
         if (index >= 0 && event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
             if (event.action == KeyEvent.ACTION_DOWN) when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> buttons[(index - 1).coerceAtLeast(0)].requestFocus()
-                KeyEvent.KEYCODE_DPAD_DOWN -> buttons[(index + 1).coerceAtMost(buttons.lastIndex)].requestFocus()
+                KeyEvent.KEYCODE_DPAD_UP -> focusables[(index - 1).coerceAtLeast(0)].requestFocus()
+                KeyEvent.KEYCODE_DPAD_DOWN -> focusables[(index + 1).coerceAtMost(focusables.lastIndex)].requestFocus()
                 KeyEvent.KEYCODE_DPAD_RIGHT -> restoreContent()
             }
             return true

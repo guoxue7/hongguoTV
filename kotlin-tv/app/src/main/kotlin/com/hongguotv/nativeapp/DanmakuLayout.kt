@@ -48,7 +48,7 @@ internal enum class DanmakuArea(val preference: String, val label: String, priva
     }
 
     companion object {
-        fun fromPreference(value: String?): DanmakuArea = entries.firstOrNull { it.preference == value } ?: TOP_HALF
+        fun fromPreference(value: String?): DanmakuArea = entries.firstOrNull { it.preference == value } ?: TOP_QUARTER
     }
 }
 

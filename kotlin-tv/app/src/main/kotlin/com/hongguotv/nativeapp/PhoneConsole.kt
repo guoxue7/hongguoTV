@@ -237,6 +237,8 @@ internal class PhoneConsole(
         }
     }
     private fun login(current: Session, body: JSONObject): JSONObject {
+        // 自编译安全版：禁用手机控制台登录（局域网明文），请在电视上扫码登录。
+        return JSONObject().put("error", "安全版已禁用手机控制台登录，请在电视上用红果 App 扫码登录")
         if (!current.authenticating.compareAndSet(false, true)) return JSONObject().put("error", "登录处理中，请稍候")
         try {
             val action = body.getString("action")

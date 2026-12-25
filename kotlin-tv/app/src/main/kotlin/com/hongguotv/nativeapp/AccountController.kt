@@ -29,6 +29,12 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
+internal data class SavedAccount(
+    val id: String,
+    val nickname: String,
+    val credentials: AccountCredentials,
+)
+
 /** Credentials stay in an Android Keystore encrypted partition, outside library exports. */
 private class AccountStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("cloud_account_secure", Context.MODE_PRIVATE)
@@ -84,21 +90,82 @@ private class AccountStore(private val context: Context) {
 
     private fun usesLegacyKey() = android.os.Build.VERSION.SDK_INT < 23 || prefs.contains("wrapped_key")
 
-    fun read(): AccountCredentials? {
-        val raw = prefs.getString("session", null) ?: return null
-        val plain = AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key(), usesLegacyKey())
-        return AccountCredentials.fromJson(String(plain, Charsets.UTF_8))
-    }
+    private fun encryptText(plain: String): String =
+        Base64.encodeToString(
+            AccountCipher.encrypt(plain.toByteArray(Charsets.UTF_8), key(), usesLegacyKey()),
+            Base64.NO_WRAP,
+        )
 
-    fun save(credentials: AccountCredentials) {
-        val raw = AccountCipher.encrypt(credentials.toJson().toByteArray(Charsets.UTF_8), key(), usesLegacyKey())
-        check(prefs.edit().putString("session", Base64.encodeToString(raw, Base64.NO_WRAP)).commit()) {
-            "保存登录态失败"
+    private fun decryptText(raw: String): String =
+        String(
+            AccountCipher.decrypt(Base64.decode(raw, Base64.NO_WRAP), key(), usesLegacyKey()),
+            Charsets.UTF_8,
+        )
+
+    /** All saved accounts plus the active account id; migrates the legacy single session. */
+    fun readAccounts(): Pair<List<SavedAccount>, String?> {
+        prefs.getString("sessions_v2", null)?.let { raw ->
+            val root = org.json.JSONObject(decryptText(raw))
+            val array = root.optJSONArray("accounts") ?: org.json.JSONArray()
+            val accounts = (0 until array.length()).map { index ->
+                val item = array.getJSONObject(index)
+                SavedAccount(
+                    item.optString("id"),
+                    item.optString("nickname").ifBlank { "红果账号" },
+                    AccountCredentials.fromJson(item.getJSONObject("credentials").toString()),
+                )
+            }
+            val active = root.optString("activeId").takeIf { id -> accounts.any { it.id == id } }
+                ?: accounts.firstOrNull()?.id
+            return accounts to active
         }
+        val legacy = prefs.getString("session", null) ?: return emptyList<SavedAccount>() to null
+        val credentials = AccountCredentials.fromJson(decryptText(legacy))
+        return listOf(SavedAccount("", "红果账号", credentials)) to ""
     }
 
-    fun clear() {
-        check(prefs.edit().clear().commit()) { "清除登录态失败" }
+    fun writeAccounts(accounts: List<SavedAccount>, activeId: String?) {
+        val array = org.json.JSONArray()
+        accounts.forEach { account ->
+            array.put(
+                org.json.JSONObject()
+                    .put("id", account.id)
+                    .put("nickname", account.nickname)
+                    .put("credentials", org.json.JSONObject(account.credentials.toJson()))
+            )
+        }
+        val root = org.json.JSONObject()
+            .put("accounts", array)
+            .put("activeId", activeId ?: org.json.JSONObject.NULL)
+        check(
+            prefs.edit()
+                .putString("sessions_v2", encryptText(root.toString()))
+                .remove("session")
+                .commit()
+        ) { "保存登录态失败" }
+    }
+
+    /** Insert or replace an account and make it active. Returns the full list. */
+    fun upsert(credentials: AccountCredentials, profile: CloudProfile): List<SavedAccount> {
+        val (existing, _) = readAccounts()
+        val accounts = existing.filterNot { it.id == profile.id || it.id.isEmpty() } +
+            SavedAccount(profile.id, profile.nickname, credentials)
+        writeAccounts(accounts, profile.id)
+        return accounts
+    }
+
+    fun setActive(id: String) {
+        val (accounts, _) = readAccounts()
+        writeAccounts(accounts, id)
+    }
+
+    /** Remove one account; if it was active, the first remaining account becomes active. */
+    fun remove(id: String): Pair<List<SavedAccount>, String?> {
+        val (existing, active) = readAccounts()
+        val accounts = existing.filterNot { it.id == id }
+        val nextActive = if (active == id) accounts.firstOrNull()?.id else active
+        writeAccounts(accounts, nextActive)
+        return accounts to nextActive
     }
 }
 
@@ -146,6 +213,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private var accountRestoreFailed = false
     private var credentials: AccountCredentials? = null
     private var profile: CloudProfile? = null
+    private var savedAccounts = emptyList<SavedAccount>()
+    private var activeAccountId: String? = null
     private var history = emptyList<CloudProgress>()
     private var historyLoaded = false
     private val acceptedReservations = mutableSetOf<String>()
@@ -413,12 +482,14 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     init {
         val token = generation
         worker.execute {
-            val saved = runCatching { store.read() }
+            val saved = runCatching { store.readAccounts() }
             main.post {
                 if (closed || token != generation) return@post
                 accountRestored = true
                 accountRestoreFailed = saved.isFailure
-                credentials = saved.getOrNull()
+                savedAccounts = saved.getOrNull()?.first ?: emptyList()
+                activeAccountId = saved.getOrNull()?.second
+                credentials = savedAccounts.firstOrNull { it.id == activeAccountId }?.credentials
                 status =
                     if (credentials != null) "登录态已恢复，打开账号页面刷新云端记录"
                     else if (saved.isFailure) "登录态无法读取，请重新登录" else "未登录"
@@ -458,19 +529,32 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         }
         val signed = credentials != null
         val choices =
-            if (signed) arrayOf("云端继续观看（最近 50 部）", "刷新账号和云端记录", "退出红果账号")
-            else arrayOf("使用红果 App 扫码登录", "手机号 + 验证码登录")
+            if (signed)
+                arrayOf(
+                    "云端继续观看（最近 50 部）",
+                    "刷新账号和云端记录",
+                    "切换账号（已保存 ${savedAccounts.size} 个）",
+                    "添加账号（扫码登录）",
+                    "删除已保存账号",
+                    "退出当前账号",
+                )
+            else if (savedAccounts.isNotEmpty())
+                arrayOf("使用红果 App 扫码登录", "切换账号（已保存 ${savedAccounts.size} 个）")
+            else arrayOf("使用红果 App 扫码登录")
         showDialog(
             AlertDialog.Builder(activity)
-                .setTitle(profile?.let { "红果账号 · ${it.nickname}" } ?: "红果账号（测试功能）")
+                .setTitle(profile?.let { "红果账号 · ${it.nickname}" } ?: "红果账号")
                 .setItems(choices) { _, index ->
                     if (!signed) {
-                        if (index == 0) qrLogin() else phone()
+                        if (index == 0) qrLogin() else showAccountSwitcher()
                     } else
                         when (index) {
                             0 -> showHistory()
                             1 -> refresh(true)
-                            2 -> logout()
+                            2 -> showAccountSwitcher()
+                            3 -> qrLogin()
+                            4 -> showAccountRemoval()
+                            5 -> logout()
                         }
                 }
                 .setNeutralButton("同步状态") { _, _ ->
@@ -654,7 +738,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             send.isEnabled = false
             hint.text = "正在登录…"
             task(
-                { validatePhoneAccount(current.verify(value)).also { store.save(it.first) } },
+                { validatePhoneAccount(current.verify(value)).also { store.upsert(it.first, it.second) } },
                 { (next, account) ->
                     dialog?.dismiss()
                     acceptAccount(next, account)
@@ -885,6 +969,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         accountRestoreFailed = false
         credentials = next
         profile = account
+        savedAccounts = savedAccounts.filterNot { it.id == account.id || it.id.isEmpty() } +
+            SavedAccount(account.id, account.nickname, next)
+        activeAccountId = account.id
         history = emptyList()
         historyLoaded = false
         favorites = FavoriteState()
@@ -910,7 +997,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         status = "正在同步手机登录…"
         changed()
         task(
-            { validateAccount(web).also { store.save(it.first) } },
+            { validateAccount(web).also { store.upsert(it.first, it.second) } },
             { acceptAccount(it.first, it.second, false) },
             { status = "账户同步失败，请重新登录"; changed() },
         )
@@ -1009,7 +1096,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                                         status = "扫码已确认，正在保存登录状态"
                                         task(
                                             {
-                                                store.save(account.first)
+                                                store.upsert(account.first, account.second)
                                                 account
                                             },
                                             { acceptAccount(it.first, it.second) },
@@ -1078,6 +1165,12 @@ class AccountController(private val activity: Activity, private val play: (Cloud
             { client.profile(account) to client.history(account) },
             { (user, rows) ->
                 profile = user
+                if (activeAccountId != user.id || savedAccounts.none { it.id == user.id }) {
+                    savedAccounts = savedAccounts.filterNot { it.id == user.id || it.id.isEmpty() } +
+                        SavedAccount(user.id, user.nickname, account)
+                    activeAccountId = user.id
+                    worker.execute { runCatching { store.upsert(account, user) } }
+                }
                 historyLoaded = true
                 history =
                     rows.distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
@@ -1128,6 +1221,98 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         )
     }
 
+    /** One-tap account switching: tap a saved account to make it active immediately. */
+    private fun showAccountSwitcher() {
+        if (savedAccounts.isEmpty()) {
+            toast("还没有保存其他账号，先扫码添加")
+            return
+        }
+        val snapshot = savedAccounts
+        showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("切换账号")
+                .setItems(
+                    snapshot
+                        .map { if (it.id == activeAccountId) "${it.nickname}（当前）" else it.nickname }
+                        .toTypedArray()
+                ) { _, index ->
+                    val target = snapshot[index]
+                    if (target.id == activeAccountId && credentials != null) show()
+                    else switchAccount(target)
+                }
+                .setNegativeButton("取消") { _, _ -> show() }
+        )
+    }
+
+    private fun switchAccount(target: SavedAccount) {
+        if (busy || closed) return
+        status = "正在切换到 ${target.nickname}…"
+        changed()
+        task(
+            {
+                val user = client.profile(target.credentials)
+                store.setActive(user.id)
+                target.credentials to user
+            },
+            { acceptAccount(it.first, it.second) },
+            { failure ->
+                status = "切换失败：${safeError(failure)}"
+                showDialog(
+                    AlertDialog.Builder(activity)
+                        .setTitle("切换账号失败")
+                        .setMessage("$status\n该账号登录态可能已过期，可重新扫码登录。")
+                        .setPositiveButton("重新扫码") { _, _ -> qrLogin() }
+                        .setNegativeButton("返回账号页") { _, _ -> show() }
+                )
+            },
+        )
+    }
+
+    private fun showAccountRemoval() {
+        if (savedAccounts.isEmpty()) {
+            toast("没有已保存的账号")
+            return
+        }
+        val snapshot = savedAccounts
+        showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("删除已保存账号")
+                .setItems(
+                    snapshot
+                        .map { if (it.id == activeAccountId) "${it.nickname}（当前）" else it.nickname }
+                        .toTypedArray()
+                ) { _, index ->
+                    val target = snapshot[index]
+                    showDialog(
+                        AlertDialog.Builder(activity)
+                            .setTitle("删除 ${target.nickname}？")
+                            .setMessage("只删除电视上保存的登录态，不影响手机上的红果账号。")
+                            .setPositiveButton("删除") { _, _ -> removeAccount(target) }
+                            .setNegativeButton("取消") { _, _ -> show() }
+                    )
+                }
+                .setNegativeButton("取消") { _, _ -> show() }
+        )
+    }
+
+    private fun removeAccount(target: SavedAccount) {
+        if (target.id == activeAccountId) {
+            logout()
+            return
+        }
+        worker.execute {
+            val result = runCatching { store.remove(target.id) }
+            main.post {
+                result.onSuccess { (accounts, active) ->
+                    savedAccounts = accounts
+                    activeAccountId = active
+                    toast("已删除 ${target.nickname}")
+                    show()
+                }.onFailure { toast("删除失败，请重试") }
+            }
+        }
+    }
+
     private fun logout() {
         accountRestored = true
         accountRestoreFailed = false
@@ -1146,11 +1331,26 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         lastProgress = null
         draining = false
         http.dispatcher.cancelAll()
-        status = "已退出账号，自动同步已停止"
+        status = "已退出当前账号，自动同步已停止"
         changed()
+        val leavingId = activeAccountId
+        activeAccountId = null
         worker.execute {
-            val result = runCatching { store.clear() }
-            main.post { toast(if (result.isSuccess) status else "清除登录态失败，请重试退出") }
+            val result = runCatching {
+                if (leavingId != null) store.remove(leavingId)
+                else store.readAccounts()
+            }
+            main.post {
+                result.onSuccess { (accounts, active) ->
+                    savedAccounts = accounts
+                    activeAccountId = active
+                    val next = accounts.firstOrNull { it.id == active }
+                    if (next != null) {
+                        toast("已退出，切换到 ${next.nickname}")
+                        switchAccount(next)
+                    } else toast(status)
+                }.onFailure { toast("清除登录态失败，请重试退出") }
+            }
         }
     }
 

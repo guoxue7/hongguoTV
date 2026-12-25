@@ -14,7 +14,7 @@ internal data class ViewingPreferences(
     val startupPage: Int = 0,
     val homeAutoplay: Boolean = true,
     val clockMode: Int = 1,
-    val seasonAutoplay: Boolean = false,
+    val seasonAutoplay: Boolean = true,
     val videoDecoderMode: VideoDecoderMode = VideoDecoderMode.AUTOMATIC,
     val autoQualityDowngrade: Boolean = true,
     val portraitPlayback: Boolean = false,
@@ -35,7 +35,7 @@ internal data class ViewingPreferences(
             return ViewingPreferences(
                 number("startupTab", 0..8, if (values["startupPage"] == 1) 4 else 0),
                 values["homeAutoplay"] as? Boolean ?: true, number("clockMode", 0..2, 1),
-                values["seasonAutoplay"] as? Boolean ?: false,
+                values["seasonAutoplay"] as? Boolean ?: true,
                 decoderMode ?: oldDecoderMode,
                 values["autoQualityDowngrade"] as? Boolean ?: true,
                 values["portraitPlayback"] as? Boolean ?: false,

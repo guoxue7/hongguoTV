@@ -23,7 +23,7 @@ class TvSocial(
         PublicComments(okhttp3.OkHttpClient())::read,
 ) {
     private companion object {
-        const val DEFAULT_FONT_DP = 24
+        const val DEFAULT_FONT_DP = 10
         const val MIN_FONT_DP = 8
         const val MAX_FONT_DP = 40
         const val DEFAULT_TRAVEL_MS = 7000
@@ -37,7 +37,15 @@ class TvSocial(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
     private val timed = TimedComments()
-    private val prefs = activity.getSharedPreferences("social", 0)
+    private val prefs = activity.getSharedPreferences("social", 0).also {
+        // One-time migration (safe2): new danmaku defaults font 10 / top quarter,
+        // applied once to existing installs; later user changes are never overwritten.
+        if (!it.getBoolean("danmaku_defaults_v2", false)) {
+            it.edit().putInt("font", DEFAULT_FONT_DP)
+                .putString("area", DanmakuArea.TOP_QUARTER.preference)
+                .putBoolean("danmaku_defaults_v2", true).apply()
+        }
+    }
     private var active = false
     private var key: Pair<String, String>? = null
     private var scope: RequestScope? = null

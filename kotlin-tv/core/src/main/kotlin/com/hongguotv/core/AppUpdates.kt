@@ -16,7 +16,7 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
     fun newerThan(installed: Long, sdk: Int) = versionCode > installed && minSdk <= sdk
     val downloadUrl get() = "$RELEASES/download/$tag/$fileName"
     companion object {
-        const val REPOSITORY = "N3urda/hongguoTV"
+        const val REPOSITORY = "guoxue7/hongguoTV"
         const val RELEASES = "https://github.com/$REPOSITORY/releases"
         const val MAX_APK_BYTES = 80L * 1024 * 1024
         fun parse(json: String, sdk: Int = 21): AppUpdate {
@@ -28,10 +28,9 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
                 o.getString("tag"), apk.getString("name"), apk.getLong("size"), apk.getString("sha256").lowercase(), o.optString("notes").take(1500))
             require(update.versionCode in 1..Int.MAX_VALUE.toLong() && update.minSdk in 21..100)
             require(update.versionName.matches(Regex("[0-9][0-9A-Za-z.+-]{0,63}")))
-            require(update.tag.matches(Regex("kotlin-v[0-9][0-9A-Za-z.+-]{0,80}")))
-            require(update.fileName.matches(Regex("hongguotv-kotlin-[0-9][0-9A-Za-z.+-]{0,80}-android[568]\\.apk")))
-            if (platform != null) require(update.fileName.endsWith("-android6.apk"))
-            require(update.size in 1..MAX_APK_BYTES && update.sha256.matches(Regex("[0-9a-f]{64}")))
+            require(update.tag.matches(Regex("v[0-9][0-9A-Za-z.+-]{0,80}")))
+            require(update.fileName.matches(Regex("hongguo-[0-9][0-9A-Za-z.+-]{0,80}\\.apk")))
+                require(update.size in 1..MAX_APK_BYTES && update.sha256.matches(Regex("[0-9a-f]{64}")))
             return update
         }
     }
@@ -75,28 +74,21 @@ interface AppUpdateSource : java.io.Closeable {
 }
 
 enum class AppUpdateRoute(val label: String, internal val mirrorHost: String? = null) {
-    AUTOMATIC("自动线路"),
-    GITHUB("GitHub 直连"),
-    GHFAST("ghfast.top", "ghfast.top"),
-    GH_PROXY("gh-proxy.org", "gh-proxy.org");
+    AUTOMATIC("GitHub 官方"),
+    GITHUB("GitHub 官方");
 
     companion object {
         fun fromPreference(value: String?): AppUpdateRoute =
-            entries.firstOrNull { it.name == value } ?: AUTOMATIC
+            GITHUB
     }
 }
 
 /** Public release files only. The updater uses its own client with no account credentials. */
 internal object UpdateDownloadSources {
-    private val automaticRoutes = AppUpdateRoute.entries.filter { it != AppUpdateRoute.AUTOMATIC }
+    // 只连 GitHub 官方，不走任何第三方镜像。
+    fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(origin)
 
-    fun urls(origin: String, selection: AppUpdateRoute): List<String> =
-        (if (selection == AppUpdateRoute.AUTOMATIC) automaticRoutes else listOf(selection)).map { route ->
-            route.mirrorHost?.let { "https://$it/$origin" } ?: origin
-        }
-
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com") +
-        automaticRoutes.mapNotNull { it.mirrorHost }
+    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 }
 
 class AppUpdateRepository internal constructor(
