@@ -60,6 +60,7 @@ class AppUpdater(
     private var anchor: View? = null
     private var status = "当前版本 ${BuildConfig.VERSION_NAME}"
     private var retryAfter = 0L
+    private var checkedThisLaunch = false
     private val auto
         get() = preferences.getBoolean("automatic", !BuildConfig.DEBUG)
 
@@ -82,11 +83,11 @@ class AppUpdater(
                 if (!active) return
                 if (idle() && dialog == null && !busy && auto) {
                     val now = System.currentTimeMillis()
-                    val last = preferences.getLong("last_attempt", 0)
                     val update = available
                     when {
                         update != null && !ready && now >= retryAfter && dialog == null -> show(anchor)
-                        !ready && (now < last || now - last >= 6 * 60 * 60 * 1000L) -> check()
+                        // safe4: check once on every launch, no time throttle.
+                        !ready && !checkedThisLaunch -> check()
                     }
                 }
                 main.postDelayed(this, 15000)
@@ -279,6 +280,7 @@ class AppUpdater(
 
     private fun check() {
         if (busy || !active || !idle()) return
+        checkedThisLaunch = true
         preferences.edit().putLong("last_attempt", System.currentTimeMillis()).apply()
         updateStatus("正在检查新版…")
         work({ repository.latest() }) { update ->

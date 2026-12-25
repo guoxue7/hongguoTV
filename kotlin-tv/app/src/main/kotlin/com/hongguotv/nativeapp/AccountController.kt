@@ -249,6 +249,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     val signedIn
         get() = credentials != null
 
+    /** Id of the account in use, for per-account settings; null when signed out. */
+    val currentAccountId: String?
+        get() = if (signedIn) activeAccountId else null
+
     val accountLabel
         get() = profile?.nickname ?: if (signedIn) "红果账号" else "未登录"
 
@@ -521,7 +525,53 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         dialog?.show()
     }
 
+    /**
+     * safe4: tapping the sidebar account entry lists saved accounts first;
+     * tapping one switches immediately. A "..." row under the account in use
+     * opens the account settings menu.
+     */
     fun show() {
+        if (closed) return
+        if (busy) {
+            toast("账号操作进行中，请稍候")
+            return
+        }
+        if (savedAccounts.isEmpty()) {
+            showDialog(
+                AlertDialog.Builder(activity)
+                    .setTitle("红果账号")
+                    .setItems(arrayOf("使用红果 App 扫码登录")) { _, _ -> qrLogin() }
+                    .setNegativeButton("关闭", null)
+            )
+            return
+        }
+        val snapshot = savedAccounts
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        snapshot.forEach { account ->
+            val current = account.id == activeAccountId && credentials != null
+            labels += if (current) "${account.nickname}（当前）" else account.nickname
+            actions += { if (!current) switchAccount(account) else show() }
+            if (current) {
+                labels += "..."
+                actions += { showAccountMenu() }
+            }
+        }
+        if (credentials == null) {
+            labels += "..."
+            actions += { showAccountMenu() }
+        }
+        labels += "添加账号（扫码登录）"
+        actions += { qrLogin() }
+        showDialog(
+            AlertDialog.Builder(activity)
+                .setTitle("切换账号")
+                .setItems(labels.toTypedArray()) { _, index -> actions[index]() }
+                .setNegativeButton("关闭", null)
+        )
+    }
+
+    private fun showAccountMenu() {
         if (closed) return
         if (busy) {
             toast("账号操作进行中，请稍候")
@@ -539,14 +589,18 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     "退出当前账号",
                 )
             else if (savedAccounts.isNotEmpty())
-                arrayOf("使用红果 App 扫码登录", "切换账号（已保存 ${savedAccounts.size} 个）")
+                arrayOf("使用红果 App 扫码登录", "切换账号（已保存 ${savedAccounts.size} 个）", "删除已保存账号")
             else arrayOf("使用红果 App 扫码登录")
         showDialog(
             AlertDialog.Builder(activity)
                 .setTitle(profile?.let { "红果账号 · ${it.nickname}" } ?: "红果账号")
                 .setItems(choices) { _, index ->
                     if (!signed) {
-                        if (index == 0) qrLogin() else showAccountSwitcher()
+                        when (index) {
+                            0 -> qrLogin()
+                            1 -> showAccountSwitcher()
+                            else -> showAccountRemoval()
+                        }
                     } else
                         when (index) {
                             0 -> showHistory()

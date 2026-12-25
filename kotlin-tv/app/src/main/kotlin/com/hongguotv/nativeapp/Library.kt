@@ -372,6 +372,63 @@ class Library(context: Context) {
     var alwaysShowProgress: Boolean
         get() = state().settings.alwaysShowProgress
         set(value) { if (value != alwaysShowProgress) { state().settings = state().settings.copy(alwaysShowProgress = value); put("alwaysShowProgress", value) } }
+    /** Setting keys bound to the account in use (safe4 per-account settings). */
+    private val settingKeys = listOf(
+        "startupTab", "startupPage", "homeAutoplay", "clockMode", "seasonAutoplay",
+        "videoDecoderMode", "forceSoftwareDecoding", "autoQualityDowngrade",
+        "portraitPlayback", "playbackRouteTag", "seriesAutoplay", "showNetworkSpeed",
+        "quality", "playbackSpeed", "autoNext", "contentType", "frameMode",
+        "videoRotation", "alwaysShowProgress",
+    )
+
+    /** Current settings for the per-account snapshot; memory wins over disk. */
+    fun settingsSnapshot(): Map<String, Any?> {
+        val values = prefs.all.filterKeys { it in settingKeys }.toMutableMap<String, Any?>()
+        values["startupTab"] = viewing.startupPage
+        values["homeAutoplay"] = viewing.homeAutoplay
+        values["clockMode"] = viewing.clockMode
+        values["seasonAutoplay"] = viewing.seasonAutoplay
+        values["videoDecoderMode"] = viewing.videoDecoderMode.name
+        values["autoQualityDowngrade"] = viewing.autoQualityDowngrade
+        values["portraitPlayback"] = viewing.portraitPlayback
+        values["playbackRouteTag"] = viewing.playbackRoute.name
+        values["seriesAutoplay"] = viewing.seriesAutoplay
+        values["showNetworkSpeed"] = viewing.showNetworkSpeed
+        if (isLoaded) {
+            val settings = state().settings
+            values["quality"] = settings.quality
+            values["playbackSpeed"] = settings.speed
+            values["autoNext"] = settings.autoNext
+            values["contentType"] = settings.type.storedValue
+            values["frameMode"] = settings.frame.name
+            values["videoRotation"] = settings.rotation
+            values["alwaysShowProgress"] = settings.alwaysShowProgress
+        }
+        return values
+    }
+
+    /** Apply another account's settings snapshot to memory and disk. */
+    fun applySettings(values: Map<String, Any?>) {
+        viewing = ViewingPreferences.decode(values)
+        PlaybackRoutePreference.pinned = viewing.playbackRoute
+        if (isLoaded) {
+            state().settings = BackupSettings(
+                PlaybackQuality.normalize((values["quality"] as? Number)?.toInt() ?: 1080),
+                PlaybackSpeed.normalize((values["playbackSpeed"] as? Number)?.toFloat() ?: 1f),
+                values["autoNext"] as? Boolean ?: true,
+                ContentType.fromStored(values["contentType"] as? String),
+                VideoFrameMode.fromStored(values["frameMode"] as? String),
+                VideoRotation.normalize((values["videoRotation"] as? Number)?.toInt() ?: 0),
+                values["alwaysShowProgress"] as? Boolean ?: true,
+            )
+        }
+        // Queue every key (null removes) so pending writes from the previous
+        // account cannot land after the switch and overwrite these values.
+        val batch = settingKeys.associateWith { key -> values[key] }
+        if (isLoaded) writes.submit(batch.mapValues { (_, value) -> { value } })
+        else commit(prefs, batch.mapValues { (_, value) -> { value } })
+    }
+
     fun snapshot() = state().snapshot()
 
     fun restore(incoming: BackupData, restoreSettings: Boolean) {

@@ -446,7 +446,7 @@ class MainActivity : Activity() {
     private var restoreInterfaceScaleFocus = false
     private var settingsAccountStatus: TextView? = null
     private var settingsGroup = 0
-    private val settingsPositions = IntArray(5)
+    private val settingsPositions = IntArray(4)
     private var settingsSidebar = emptyList<View>()
     private var settingsRows = emptyList<View>()
     private var page = 1
@@ -692,7 +692,7 @@ class MainActivity : Activity() {
         super.onCreate(state)
         if (state?.getBoolean(RETURN_TO_INTERFACE_SCALE) == true) {
             tab = 6
-            settingsGroup = 2
+            settingsGroup = 1
             startupApplied = true
             restoreInterfaceScaleFocus = true
         }
@@ -719,6 +719,7 @@ class MainActivity : Activity() {
                 openDetail(remote.series, true, cloudProgress = remote)
             }
         cloudAccount.onHistoryChanged = {
+            syncAccountSettings()
 settingsAccountStatus?.text = accountSettingsLabel()
             catalogShell?.setAccountLabel(if (cloudAccount.signedIn) cloudAccount.accountLabel else "登录账号")
             if (homeFeedIdentity != cloudAccount.recommendationIdentity) {
@@ -2389,6 +2390,31 @@ settingsAccountStatus?.text = accountSettingsLabel()
         }
     }
 
+    /**
+     * safe4: settings are bound to the account in use. When it changes, save
+     * the previous account's settings and apply the new account's (a first
+     * use inherits the current settings). Signed out uses the global set.
+     */
+    private fun syncAccountSettings() {
+        val current = cloudAccount.currentAccountId ?: AccountSettings.GLOBAL
+        val applied = AccountSettings.appliedId(this)
+        if (applied == null) {
+            AccountSettings.markApplied(this, current)
+            AccountSettings.save(this, current, library)
+            return
+        }
+        if (applied == current) return
+        AccountSettings.save(this, applied, library)
+        val scaleBefore = InterfaceScale.read(this)
+        if (!AccountSettings.load(this, current, library)) {
+            AccountSettings.save(this, current, library)
+        }
+        AccountSettings.markApplied(this, current)
+        TvStyle.load(this)
+        catalogShell = null
+        if (InterfaceScale.read(this) != scaleBefore) recreate()
+    }
+
     private fun accountSettingsLabel() =
         if (cloudAccount.signedIn) "当前已登录红果账户" else "当前未登录，可继续使用本机收藏与历史"
 
@@ -2411,7 +2437,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
         }
         scroll.addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
         layout.addView(scroll, lp(0, -1).apply { weight = 1f })
-        val categories = listOf("检查更新", "播放", "外观与操作", "账户", "关于应用")
+        val categories = listOf("播放", "外观与操作", "账户", "关于应用")
         val entries = mutableListOf<View>()
         fun setting(label: String, action: () -> Unit): TextView {
             val view = SettingsValueView(this).apply {
@@ -2490,16 +2516,6 @@ settingsAccountStatus?.text = accountSettingsLabel()
             content.addView(View(this).apply { setBackgroundColor(TvStyle.outline) }, lp(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(10) })
             when (index) {
                 0 -> {
-                    content.addView(text("当前版本  ·  ${BuildConfig.VERSION_NAME}", 17f).apply {
-                        setPadding(0, dp(4), 0, dp(12))
-                    })
-                    content.addView(text("主动检查新版本，查看更新并下载安装。", 15f, muted).apply {
-                        setPadding(0, 0, 0, dp(16))
-                    })
-                    lateinit var updates: TextView
-                    updates = setting("手动检查更新") { updater.checkNow(updates) }
-                }
-                1 -> {
                     lateinit var qualityButton: TextView
                     qualityButton = setting("默认清晰度  ·  ${library.maxQuality}P") { showQualityPicker(qualityButton, false) }
                     toggle("自动降低清晰度", library.autoQualityDowngrade) { setAutoQualityDowngrade(it, false) }
@@ -2524,7 +2540,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
                 }
-                2 -> {
+                1 -> {
                     lateinit var theme: TextView
                     theme = setting("界面主题  ·  ${TvStyle.current.label}") {
                         tvTools.choose("界面主题", TvStyle.themes.map { it.label }, theme, { choice ->
@@ -2564,19 +2580,24 @@ settingsAccountStatus?.text = accountSettingsLabel()
                         }, selected = library.clockMode)
                     }
                 }
-                3 -> {
+                2 -> {
                     content.addView(text(accountSettingsLabel(), 15f, muted).apply {
                         settingsAccountStatus = this
                         setPadding(0, 0, 0, dp(14))
                     })
                     setting("登录与账户管理") { cloudAccount.show() }
-                    setting("手机控制台 · 搜索 / 遥控 / 账户片单") { phoneConsole.show(null) }
+                    setting("扫码 · 手机控制台（搜索 / 遥控 / 账户片单）") { phoneConsole.show(null) }
                 }
-                4 -> {
+                3 -> {
                     lateinit var about: TextView
                     about = setting("关于红果") {
                         tvTools.info("关于红果", "红果 · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
                     }
+                    content.addView(text("当前版本  ·  ${BuildConfig.VERSION_NAME}", 17f).apply {
+                        setPadding(0, dp(4), 0, dp(12))
+                    })
+                    lateinit var updates: TextView
+                    updates = setting("检查更新") { updater.checkNow(updates) }
                     lateinit var license: TextView
                     license = setting("开源许可") {
                         tvTools.info("开源许可", "本原生版以 GPL-3.0 发布。\n内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：N3urda/hongguoTV。", license)

@@ -23,7 +23,7 @@ class TvSocial(
         PublicComments(okhttp3.OkHttpClient())::read,
 ) {
     private companion object {
-        const val DEFAULT_FONT_DP = 10
+        const val DEFAULT_FONT_DP = 14
         const val MIN_FONT_DP = 8
         const val MAX_FONT_DP = 40
         const val DEFAULT_TRAVEL_MS = 7000
@@ -44,6 +44,12 @@ class TvSocial(
             it.edit().putInt("font", DEFAULT_FONT_DP)
                 .putString("area", DanmakuArea.TOP_QUARTER.preference)
                 .putBoolean("danmaku_defaults_v2", true).apply()
+        }
+        // One-time migration (safe4): danmaku font default becomes 14 once;
+        // later user changes are never overwritten.
+        if (!it.getBoolean("danmaku_defaults_v3", false)) {
+            it.edit().putInt("font", DEFAULT_FONT_DP)
+                .putBoolean("danmaku_defaults_v3", true).apply()
         }
     }
     private var active = false
