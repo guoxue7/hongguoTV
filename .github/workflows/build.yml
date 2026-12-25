@@ -40,8 +40,10 @@ jobs:
           HONGGUOTV_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           HONGGUOTV_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           HONGGUOTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          HONGGUOTV_VERSION_CODE: ${{ 10060 + github.run_number }}
-        run: ./gradlew :app:assembleRelease --console=plain
+          HONGGUOTV_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          export HONGGUOTV_VERSION_CODE=$((10060 + HONGGUOTV_RUN_NUMBER))
+          ./gradlew :app:assembleRelease --console=plain
       - name: Package release assets and update.json
         id: pkg
         run: |
