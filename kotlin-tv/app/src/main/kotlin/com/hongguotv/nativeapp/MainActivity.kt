@@ -786,8 +786,10 @@ settingsAccountStatus?.text = accountSettingsLabel()
             }
         }
         cloudAccount.onAccountAccepted = {
-            // safe5: land on 「我的」 immediately with the new account applied.
-            if (library.isLoaded && screen == "catalog") switchTab(3)
+            // safe7: land on 首页 immediately with the new account applied
+            // (personalized caches were dropped in onHistoryChanged, so the
+            // home shelves rebuild from the new account).
+            if (library.isLoaded && screen == "catalog") switchTab(0)
         }
         updater =
             AppUpdater(this) {
@@ -5484,7 +5486,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
         seasonPending = true
         val token = ++seasonGeneration
         work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) { repository.related(it) } }, { next ->
-            if (token != seasonGeneration || !foreground || detail?.series?.id != current.series.id) return@work
+            if (token != seasonGeneration) return@work
+            seasonPending = false
+            if (!foreground || detail?.series?.id != current.series.id) return@work
             nextSeasonWork = next
             if (next != null) {
                 val banner = text("本季结束后播放《${next.series.title}》 · 取消请按菜单键，或确认打开菜单", 13f).apply {
@@ -5499,10 +5503,10 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 })
                 updateSeasonBanner()
             }
-        }, { if (token == seasonGeneration) nextSeasonWork = null })
+        }, { if (token == seasonGeneration) { seasonPending = false; nextSeasonWork = null } })
     }
 
-    private fun finishSeason(current: Detail): Boolean {
+    private fun finishSeason(current: Detail, attempt: Int = 0): Boolean {
         if (!foreground || seasonSuppressed || !library.seasonAutoplay || !library.autoNext ||
             sleepStopped || pausedForLifecycle || detail?.series?.id != current.series.id) return false
         val next = nextSeasonWork
@@ -5543,6 +5547,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 episodeIndex = 0
                 group = 0
                 playEpisode(0, 0, true)
+            } else if (attempt == 0 && finishSeason(current, attempt = 1)) {
+                // First lookup found nothing (possibly a transient empty
+                // related list): look once more before related autoplay.
             } else if (!finishSeries(current)) {
                 playbackText.text = "本集已结束"
                 showPanel()
@@ -5550,7 +5557,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
         }, {
             if (token != seasonGeneration) return@work
             seasonPending = false
-            if (!finishSeries(current)) {
+            if (attempt == 0 && finishSeason(current, attempt = 1)) {
+                // Lookup failed (network): retry once before related autoplay.
+            } else if (!finishSeries(current)) {
                 playbackText.text = "本集已结束"
                 showPanel()
             }

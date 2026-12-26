@@ -111,6 +111,16 @@ class RelatedWorksTest {
     }
 
     @Test
+    fun nextSeasonToleratesDuplicateRowsAndEditionSuffixes() {
+        val current = Series("1", "长剧第二季")
+        val next = RelatedWork(Series("2", "长剧第三季上"), "第3季", false, 3)
+        // Same next season listed twice must not read as ambiguous.
+        assertEquals(next, RelatedWorks.nextSeason(current, listOf(next, next)))
+        val finale = RelatedWork(Series("3", "长剧第三季大结局"), "第3季", false, 3)
+        assertEquals(finale, RelatedWorks.nextSeason(current, listOf(finale)))
+    }
+
+    @Test
     fun seasonWordsInsideTheNameAreNotASeason() {
         val first = Series("1", "爱在第三季的我们")
         val second = RelatedWork(Series("2", "爱在第三季的我们第二季"), "第2季", false, 2)

@@ -31,7 +31,8 @@ object RelatedWorks {
     private val seasonSuffix = Regex("第?([0-9零〇一二两三四五六七八九十百]+)季$")
     // A final season may end in 「完结篇」: 「…第三季完结篇」 is season 3 of 「…」. Only that edition:
     // 「第X季」 elsewhere in a title can be part of the name itself (「爱在第三季的我们」).
-    private val seasonWithEdition = Regex("第([0-9零〇一二两三四五六七八九十百]+)季\\s*(?:完结篇|完結篇)$")
+    private val seasonWithEdition =
+        Regex("第([0-9零〇一二两三四五六七八九十百]+)季\\s*(?:完结篇|完結篇|完结|大结局|终章|上|中|下)?$")
     // A raw 相关作品 tag that names a season, e.g. 「第3季」; 「同IP」 and anything else do not.
     private val seasonTag = Regex("^第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*季$")
 
@@ -76,7 +77,7 @@ object RelatedWorks {
         val number = if (own == null) 1 else own.second ?: return null
         val currentStem = stem(title)
         if (currentStem.isBlank()) return null
-        return rows.filter { row ->
+        return rows.distinctBy { it.series.id }.filter { row ->
             val candidateTitle = row.series.title.trim()
             val fromTitle = marker(candidateTitle)?.second
             val index = row.seasonIndex.takeIf { it > 0 } ?: fromTitle
@@ -98,7 +99,8 @@ object RelatedWorks {
         nextSeason(current, rows)?.let { return it }
         val own = marker(current.title.trim())
         val number = if (own == null) 1 else own.second ?: return null
-        val candidate = rows.filter { it.series.id != current.id && taggedSeason(it) == number + 1 }
+        val candidate = rows.distinctBy { it.series.id }
+            .filter { it.series.id != current.id && taggedSeason(it) == number + 1 }
             .singleOrNull()?.takeUnless { it.upcoming } ?: return null
         if (candidate.seasonIndex > 0 && candidate.seasonIndex != number + 1) return null
         marker(candidate.series.title.trim())?.let { if (it.second != number + 1) return null }
