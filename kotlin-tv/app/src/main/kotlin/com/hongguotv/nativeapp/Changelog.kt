@@ -12,6 +12,13 @@ import android.widget.TextView
 /** safe8: in-app changelog. Newest first; add an entry every release. */
 internal object Changelog {
     val entries: List<Pair<String, List<String>>> = listOf(
+        "0.16.44-safe9" to listOf(
+            "评论与剧评整合到剧集信息页面",
+            "应用更名「红果TV」",
+            "剧集信息按钮换新图标，与更多设置区分",
+            "修复账号切换列表不能点击切换",
+            "检查更新更稳定：失败自动重试，并可经 GitHub 官方接口备用查询",
+        ),
         "0.16.43-safe8" to listOf(
             "左侧边栏最下方设置与账号上下对调位置",
             "点击账号在右侧显示账号切换菜单，直接切换；下方「...」进入账号设置",

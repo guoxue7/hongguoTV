@@ -43,6 +43,7 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
             "episodes" -> 1
             "danmaku" -> 13
             "comments" -> 14
+            "series-info" -> 15
             else -> 4
         }
         val size = (28 * resources.displayMetrics.density).toInt()

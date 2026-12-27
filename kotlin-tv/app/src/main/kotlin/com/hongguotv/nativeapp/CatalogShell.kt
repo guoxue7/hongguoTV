@@ -56,7 +56,7 @@ internal class CatalogShell(
         rail.addView(ImageView(context).apply {
             setImageResource(R.drawable.brand_mark)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "红果"
+            contentDescription = "红果TV"
             isFocusable = false
             (drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = false
         }, LinearLayout.LayoutParams(-1, dp(if (compact) 40 else 56)).apply { bottomMargin = dp(if (compact) 12 else 24) })
@@ -164,7 +164,8 @@ internal class CatalogShell(
             leftMargin = dp(118)
             bottomMargin = dp(if (compact) 10 else 16)
         })
-        accountPanelRows.firstOrNull()?.requestFocus()
+        // Post so focus lands after the panel is laid out.
+        accountPanelRows.firstOrNull()?.let { row -> row.post { if (accountPanel === panel) row.requestFocus() } }
     }
 
     fun closeAccountPanel(refocus: Boolean = true): Boolean {
@@ -223,19 +224,34 @@ internal class CatalogShell(
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val focused = findFocus()
         if (accountPanel != null && focused in accountPanelRows) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val i = accountPanelRows.indexOf(focused)
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP ->
-                        accountPanelRows[(i - 1).coerceAtLeast(0)].requestFocus()
-                    KeyEvent.KEYCODE_DPAD_DOWN ->
-                        accountPanelRows[(i + 1).coerceAtMost(accountPanelRows.lastIndex)].requestFocus()
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_BACK -> closeAccountPanel()
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> Unit
-                    else -> return super.dispatchKeyEvent(event)
+            // safe9 fix: handle confirm explicitly. The old code let ACTION_DOWN
+            // through to the row but swallowed ACTION_UP, and a TextView click
+            // fires on ACTION_UP, so accounts could never be selected.
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+                        focused?.performClick()
+                    return true
                 }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_BACK -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        val i = accountPanelRows.indexOf(focused)
+                        when (event.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP ->
+                                accountPanelRows[(i - 1).coerceAtLeast(0)].requestFocus()
+                            KeyEvent.KEYCODE_DPAD_DOWN ->
+                                accountPanelRows[(i + 1).coerceAtMost(accountPanelRows.lastIndex)].requestFocus()
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_BACK -> closeAccountPanel()
+                            else -> Unit
+                        }
+                    }
+                    return true
+                }
+                else -> return super.dispatchKeyEvent(event)
             }
-            return true
         }
         val index = focusables.indexOf(focused)
         if (index >= 0 && event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,

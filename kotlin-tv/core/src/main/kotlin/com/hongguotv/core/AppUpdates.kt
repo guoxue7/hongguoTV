@@ -88,7 +88,7 @@ internal object UpdateDownloadSources {
     // 只连 GitHub 官方，不走任何第三方镜像。
     fun urls(origin: String, selection: AppUpdateRoute): List<String> = listOf(origin)
 
-    val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+    val hosts = setOf("github.com", "api.github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 }
 
 class AppUpdateRepository internal constructor(
@@ -98,8 +98,8 @@ class AppUpdateRepository internal constructor(
 ) : AppUpdateSource {
     constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC }) : this(
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES)
             .followSslRedirects(false)
             .addNetworkInterceptor { chain ->
@@ -121,10 +121,16 @@ class AppUpdateRepository internal constructor(
     private fun request(url: String) = Request.Builder().url(url).header("User-Agent", "HongguoTV-Updater")
         .header("Cache-Control", "no-cache").build()
 
-    private fun <T> fromSources(origin: String, seconds: Long, action: (okhttp3.Response) -> T): T {
+    private fun <T> fromSources(origin: String, seconds: Long, attempts: Int = 1, action: (okhttp3.Response) -> T): T {
         val ticket = generation.get()
         var failure: IOException? = null
-        for (url in UpdateDownloadSources.urls(origin, route())) {
+        // safe9: retry transient failures with backoff (official GitHub only).
+        for (attempt in 0 until attempts) {
+          if (attempt > 0) {
+            try { Thread.sleep(if (attempt == 1) 2000 else 5000) }
+            catch (_: InterruptedException) { throw IOException("下载已取消") }
+          }
+          for (url in UpdateDownloadSources.urls(origin, route())) {
             if (Thread.currentThread().isInterrupted || generation.get() != ticket) throw IOException("下载已取消")
             val call = http.newCall(request(url))
             call.timeout().timeout(seconds, TimeUnit.SECONDS)
@@ -142,11 +148,44 @@ class AppUpdateRepository internal constructor(
             } finally {
                 activeCalls.remove(call)
             }
+          }
         }
         throw failure ?: IOException("更新源暂不可用，请稍后重试")
     }
 
-    override fun latest(): AppUpdate = fromSources("${AppUpdate.RELEASES}/latest/download/update.json", 15) { response ->
+    override fun latest(): AppUpdate {
+        try {
+            return fetchUpdateJson("${AppUpdate.RELEASES}/latest/download/update.json")
+        } catch (error: IOException) {
+            if (Thread.currentThread().isInterrupted) throw error
+            // Fallback: ask the official GitHub API for the latest release and
+            // fetch its update.json asset from github.com.
+            val assetUrl = latestUpdateJsonAssetUrl() ?: throw error
+            return fetchUpdateJson(assetUrl)
+        }
+    }
+
+    private fun latestUpdateJsonAssetUrl(): String? = try {
+        fromSources(
+            "https://api.github.com/repos/${AppUpdate.REPOSITORY}/releases/latest", 30, attempts = 2,
+        ) { response ->
+            val text = response.body?.string() ?: return@fromSources null
+            val assets = JSONObject(text).optJSONArray("assets") ?: return@fromSources null
+            var found: String? = null
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                if (asset.optString("name") == "update.json") {
+                    val url = asset.optString("browser_download_url")
+                    if (url.startsWith("https://github.com/")) found = url
+                }
+            }
+            found
+        }
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun fetchUpdateJson(url: String): AppUpdate = fromSources(url, 30, attempts = 3) { response ->
         val bytes = response.body?.byteStream()?.use { input ->
             val out = ByteArrayOutputStream(); val buffer = ByteArray(4096)
             while (true) { val n = input.read(buffer); if (n < 0) break; if (out.size() + n > 65536) throw IOException("更新信息过大"); out.write(buffer, 0, n) }

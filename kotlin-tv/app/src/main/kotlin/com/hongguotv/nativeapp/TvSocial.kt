@@ -330,18 +330,48 @@ class TvSocial(
         body.getChildAt(1).requestFocus()
     }
 
+    /** safe9: comments & reviews as an embeddable section (series-info page). */
+    fun commentsSection(target: Pair<String, String>? = null): Pair<View, () -> Unit>? {
+        val ids = target ?: identity() ?: return null
+        return buildComments(ids, inDialog = false) {}
+    }
+
     fun showComments(anchor: View, target: Pair<String, String>? = null) {
         val ids = target ?: identity() ?: return
         dialog?.dismiss()
+        val d = Dialog(activity)
+        dialog = d
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val (body, dispose) = buildComments(ids, inDialog = true) { d.dismiss() }
+        d.setContentView(body)
+        d.setOnDismissListener {
+            dispose()
+            if (dialog === d) dialog = null
+            if (anchor.isAttachedToWindow) anchor.requestFocus()
+        }
+        d.show()
+        val display = activity.resources.displayMetrics
+        val width = if (player() != null && display.widthPixels > display.heightPixels) display.widthPixels / 3
+            else display.widthPixels * 65 / 100
+        d.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setGravity(Gravity.END)
+            setDimAmount(0f)
+            setLayout(minOf(dp(500), width), -1)
+        }
+    }
+
+    private fun buildComments(
+        ids: Pair<String, String>,
+        inDialog: Boolean,
+        close: () -> Unit,
+    ): Pair<View, () -> Unit> {
         commentScope?.cancel()
         key = ids
         val ticket = ++generation
         // The timed read belongs to the old generation as well.
         scope?.cancel()
         loading = false
-        val d = Dialog(activity)
-        dialog = d
-        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
         var cursor = ""
         var more = true
         var busy = false
@@ -354,7 +384,7 @@ class TvSocial(
             LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = TvVisual.panel(activity)
+                if (inDialog) background = TvVisual.panel(activity)
             }
         body.addView(label("评论与剧评", 22f))
         val tabs = LinearLayout(activity)
@@ -363,8 +393,14 @@ class TvSocial(
         body.addView(status)
         val scroll = ScrollView(activity)
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(list)
-        body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (inDialog) {
+            scroll.addView(list)
+            body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        } else {
+            // Embedded in the series-info page: the outer page scrolls, so the
+            // comment list flows inline and stays D-pad navigable.
+            body.addView(list)
+        }
         lateinit var load: TextView
         lateinit var read: () -> Unit
         fun addRow(row: JSONObject) {
@@ -447,7 +483,7 @@ class TvSocial(
                                 val row = rows.getJSONObject(i)
                                 if (seen.add(row.getString("id"))) addRow(row)
                             }
-                            scroll.post { if (!disposed) scroll.scrollTo(0, previousScroll) }
+                            if (inDialog) scroll.post { if (!disposed) scroll.scrollTo(0, previousScroll) }
                             more = !mode && page.getBoolean("hasMore")
                             if (more) {
                                 val next = page.getString("nextCursor")
@@ -496,30 +532,17 @@ class TvSocial(
         load = button("加载更多评论") { read() }
         body.addView(load)
         body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 13f))
-        body.addView(button("关闭") { d.dismiss() })
-        scroll.viewTreeObserver.addOnScrollChangedListener {
+        if (inDialog) body.addView(button("关闭") { close() })
+        if (inDialog) scroll.viewTreeObserver.addOnScrollChangedListener {
             val y = scroll.scrollY
             if (!reviewMode && y > 0 && y + scroll.height >= list.height - dp(80)) read()
         }
-        d.setContentView(body)
-        d.setOnDismissListener {
+        if (inDialog) tabs.getChildAt(0).requestFocus()
+        read()
+        return body to {
             disposed = true
             commentScope?.cancel()
-            if (dialog === d) dialog = null
-            if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
-        d.show()
-        val display = activity.resources.displayMetrics
-        val width = if (player() != null && display.widthPixels > display.heightPixels) display.widthPixels / 3
-            else display.widthPixels * 65 / 100
-        d.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setGravity(Gravity.END)
-            setDimAmount(0f)
-            setLayout(minOf(dp(500), width), -1)
-        }
-        tabs.getChildAt(0).requestFocus()
-        read()
     }
 
     private inner class BulletView : View(activity) {

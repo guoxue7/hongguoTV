@@ -23,7 +23,7 @@ jobs:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       # 版本号：versionName 手动改 kotlin-tv/app/build.gradle.kts 默认值；
-      # versionCode = 10080 + run_number，保证每次构建递增、可覆盖升级。
+      # versionCode = 10090 + run_number，保证每次构建递增、可覆盖升级。
       - name: Decode signing keystore from secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -42,7 +42,7 @@ jobs:
           HONGGUOTV_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           HONGGUOTV_RUN_NUMBER: ${{ github.run_number }}
         run: |
-          export HONGGUOTV_VERSION_CODE=$((10080 + HONGGUOTV_RUN_NUMBER))
+          export HONGGUOTV_VERSION_CODE=$((10090 + HONGGUOTV_RUN_NUMBER))
           ./gradlew :app:assembleRelease --console=plain
       - name: Package release assets and update.json
         id: pkg
@@ -60,7 +60,7 @@ jobs:
           v,code,apk,sha,size=sys.argv[1],int(sys.argv[2]),sys.argv[3],sys.argv[4],int(sys.argv[5])
           entry={"name":apk,"size":size,"sha256":sha}
           doc={"schema":1,"packageName":"com.hongguotv.nativeapp","versionCode":code,
-               "versionName":v,"minSdk":23,"tag":f"v{v}","notes":"红果新版",
+               "versionName":v,"minSdk":23,"tag":f"v{v}","notes":"红果TV新版",
                "apk":entry,"platformApk":entry}
           open("outputs/update.json","w").write(json.dumps(doc,ensure_ascii=False,indent=2))
           PY
@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           TAG="v${{ steps.pkg.outputs.version }}"
           gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" outputs/* --title "红果 ${{ steps.pkg.outputs.version }}" --notes "自动构建发布"
+          gh release create "$TAG" outputs/* --title "红果TV ${{ steps.pkg.outputs.version }}" --notes "自动构建发布"
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"

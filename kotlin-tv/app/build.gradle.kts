@@ -23,13 +23,13 @@ android {
     defaultConfig {
         applicationId = "com.hongguotv.nativeapp"
         testInstrumentationRunner = "com.hongguotv.nativeapp.LivePlaybackInstrumentation"
-        manifestPlaceholders["appLabel"] = "红果"
+        manifestPlaceholders["appLabel"] = "红果TV"
         minSdk = 21
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 10090
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.43-safe8"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 10100
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.44-safe9"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {
@@ -64,7 +64,7 @@ android {
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug.20261114"
-            manifestPlaceholders["appLabel"] = "红果"
+            manifestPlaceholders["appLabel"] = "红果TV"
         }
         getByName("release") {
             signingConfig = signingConfigs.getByName("delivery")

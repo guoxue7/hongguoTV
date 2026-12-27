@@ -2627,8 +2627,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 }
                 3 -> {
                     lateinit var about: TextView
-                    about = setting("关于红果") {
-                        tvTools.info("关于红果", "红果 · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
+                    about = setting("关于红果TV") {
+                        tvTools.info("关于红果TV", "红果TV · 非官方客户端\n基于 N3urda/hongguoTV\n功能同步：tsukiyo-zero/hongguoTV\n版本：${BuildConfig.VERSION_NAME}\n项目：https://github.com/N3urda/hongguoTV\n\n本应用与红果官方无隶属关系。", about)
                     }
                     content.addView(text("当前版本  ·  ${BuildConfig.VERSION_NAME}", 17f).apply {
                         setPadding(0, dp(4), 0, dp(12))
@@ -2958,9 +2958,6 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     )
                 playEpisode(if (watched) 0 else target.index, if (watched) 0 else target.position)
             }
-        lateinit var detailComments: TextView
-        detailComments =
-            addButton(actions, "评论 · 第 ${episodeIndex+1} 集") { social.showComments(detailComments) }
         val secondary = row().apply { setPadding(0, dp(8), 0, 0) }
         info.addView(secondary)
         accountFavoriteButton =
@@ -5148,8 +5145,6 @@ settingsAccountStatus?.text = accountSettingsLabel()
         qualityButton = item(primary, "清晰度", "quality") { showQualityPicker(qualityButton, true) }
         lateinit var danmaku: TextView
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
-        lateinit var comments: TextView
-        comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
         lateinit var info: TextView
         info = item(secondary, "剧集信息", "series-info") { showSeriesInfo(info) }
         lateinit var more: TextView
@@ -5392,6 +5387,13 @@ settingsAccountStatus?.text = accountSettingsLabel()
         val relatedBox = column()
         relatedBox.addView(text("正在读取相关作品…", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
         content.addView(relatedBox)
+        // safe9: 评论与剧评 integrated into the series-info page.
+        val commentsSection = social.commentsSection()
+        if (commentsSection != null) {
+            content.addView(commentsSection.first, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(10)
+            })
+        }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(content)
@@ -5401,6 +5403,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
             .setPositiveButton("关闭", null)
             .create()
         dialog.setOnDismissListener {
+            commentsSection?.second?.invoke()
             if (wasPlaying && foreground && screen == "player" && requestedAutoplay && !sleepStopped)
                 player?.play()
             if (anchor.isAttachedToWindow) anchor.requestFocus()
