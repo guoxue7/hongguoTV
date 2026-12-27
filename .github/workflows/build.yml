@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(sed -n 's/.*versionName = .*?: "\([^"]*\)".*/\1/p' kotlin-tv/app/build.gradle.kts)
-          CODE=$((10080 + ${{ github.run_number }}))
+          CODE=$((10090 + ${{ github.run_number }}))
           APK="hongguo-$VERSION.apk"
           mkdir -p outputs
           cp kotlin-tv/app/build/platform/outputs/apk/release/app-universal-release.apk "outputs/$APK"
