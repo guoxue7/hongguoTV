@@ -535,6 +535,7 @@ class TvSocial(
                         load.text = if (more) "加载更多评论" else if (mode) "官网剧评节选已读完" else "已到末尾"
                     }
                 }
+            }
         }
         fun select(mode: Boolean) {
             pageGeneration++
