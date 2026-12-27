@@ -3003,7 +3003,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
         content.addView(selector)
         val jump = selector.jump
         val episodes = selector.episodes
-        val primary = listOf(play, detailComments)
+        val primary = listOf(play)
         play.setTextColor(accent)
         val secondaryActions = listOf(accountFavoriteButton!!, infoButton, synopsisButton)
         secondaryActions.forEach {
