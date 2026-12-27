@@ -9,7 +9,8 @@ import okhttp3.Response
 
 /** Cancels only the work owned by one navigation/playback intent, including body reads. */
 class RequestScope {
-    private var cancelled = false
+    @Volatile private var cancelled = false
+    val isCancelled: Boolean get() = cancelled
     private val calls = mutableSetOf<Call>()
 
     @Synchronized

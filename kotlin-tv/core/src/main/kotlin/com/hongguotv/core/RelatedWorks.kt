@@ -73,6 +73,41 @@ object RelatedWorks {
     private fun stem(title: String) = (marker(title)?.first ?: title.trim())
         .replace(Regex("[\\p{P}\\p{Z}\\s]"), "")
 
+    /** Season number Hongguo/title gives [work]; null when nothing names a season. */
+    fun seasonNumberOf(work: RelatedWork): Int? =
+        taggedSeason(work) ?: work.seasonIndex.takeIf { it > 0 }
+            ?: marker(work.series.title.trim())?.second
+
+    fun seasonLabelOf(work: RelatedWork): String =
+        seasonNumberOf(work)?.let { "第${it}季" } ?: work.season
+
+    fun currentSeasonNumber(current: Series): Int =
+        marker(current.title.trim())?.second ?: 1
+
+    /**
+     * safe10: split 相关作品 into this series' own seasons vs other related
+     * works. Same stem (season/numbering markers stripped) counts as own
+     * season; a Hongguo season tag plus a stem containing the current stem
+     * (subtitle added) also counts. Own seasons sorted by season number.
+     */
+    fun grouped(
+        current: Series,
+        rows: List<RelatedWork>,
+    ): Pair<List<RelatedWork>, List<RelatedWork>> {
+        val currentStem = stem(current.title)
+        val distinct = rows.distinctBy { it.series.id }.filter { it.series.id != current.id }
+        val (own, other) = distinct.partition { row ->
+            val rowStem = stem(row.series.title)
+            rowStem == currentStem ||
+                (taggedSeason(row) != null && currentStem.isNotBlank() &&
+                    (rowStem.contains(currentStem) || currentStem.contains(rowStem)))
+        }
+        return own.sortedWith(
+            compareBy<RelatedWork> { seasonNumberOf(it) ?: Int.MAX_VALUE }
+                .thenBy { it.series.title }
+        ) to ordered(current, other)
+    }
+
     fun ordered(current: Series, rows: List<RelatedWork>): List<RelatedWork> = rows.sortedWith(
         compareBy<RelatedWork> { if (stem(it.series.title) == stem(current.title)) 0 else 1 }
             .thenBy { stem(it.series.title) }

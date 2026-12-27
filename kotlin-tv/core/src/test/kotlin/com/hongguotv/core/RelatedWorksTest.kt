@@ -9,6 +9,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RelatedWorksTest {
+    @Test
+    fun groupedSplitsOwnSeasonsFromOtherRelated() {
+        val current = Series("1", "急诊摸鱼王")
+        val rows = listOf(
+            RelatedWork(Series("3", "急诊摸鱼王3"), "第3季", true, 3, "第3季"),
+            RelatedWork(Series("2", "急诊摸鱼王2"), "第2季", false, 2, "第2季"),
+            RelatedWork(Series("9", "都市神医"), "同IP", false, 0, "同IP"),
+            RelatedWork(Series("8", "乡村爱情故事"), "", false),
+        )
+        val (own, other) = RelatedWorks.grouped(current, rows)
+        assertEquals(listOf("2", "3"), own.map { it.series.id })
+        assertEquals(setOf("9", "8"), other.map { it.series.id }.toSet())
+        assertEquals("第2季", RelatedWorks.seasonLabelOf(own[0]))
+        assertEquals(1, RelatedWorks.currentSeasonNumber(current))
+    }
+
     private val data =
         """{"code":0,"data":[{"show_type":547,"cell_name":"相关作品","video_data":[
       {"series_id":"111","title":"当前季","content_type":1004,"episode_cnt":80},

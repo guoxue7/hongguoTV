@@ -5367,7 +5367,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
     }
 
 
-    /** safe8: full series info — intro, meta and tappable related series. */
+    /** safe8/safe10: series info with 简介 / 评论与剧评 tabs. */
     private fun showSeriesInfo(anchor: View) {
         val data = detail ?: return
         val series = data.series
@@ -5378,22 +5378,68 @@ settingsAccountStatus?.text = accountSettingsLabel()
         val meta = listOf("共 ${data.episodes.size} 集", series.badge, series.tags)
             .filter { it.isNotBlank() }.distinct().joinToString("  ·  ")
         content.addView(text(meta, 14f, muted).apply { setPadding(0, dp(8), 0, dp(8)) })
-        content.addView(text("简介", 16f).apply { setTypeface(null, Typeface.BOLD) })
-        content.addView(text(series.description.ifBlank { "暂无简介" }, 15f, muted).apply {
+
+        // safe10: two tabs — 简介 (intro + related rows) / 评论与剧评.
+        val introBox = column()
+        introBox.addView(text(series.description.ifBlank { "暂无简介" }, 15f, muted).apply {
             setLineSpacing(dp(4).toFloat(), 1f)
             setPadding(0, dp(6), 0, dp(14))
         })
-        content.addView(text("相关剧集", 16f).apply { setTypeface(null, Typeface.BOLD) })
         val relatedBox = column()
         relatedBox.addView(text("正在读取相关作品…", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
-        content.addView(relatedBox)
-        // safe9: 评论与剧评 integrated into the series-info page.
-        val commentsSection = social.commentsSection()
-        if (commentsSection != null) {
-            content.addView(commentsSection.first, LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(10)
-            })
+        introBox.addView(relatedBox)
+
+        val commentsBox = column().apply { visibility = View.GONE }
+        var commentsDispose: (() -> Unit)? = null
+        var commentsBuilt = false
+
+        val tabRow = row()
+        lateinit var introTab: TextView
+        lateinit var commentsTab: TextView
+        fun paintTabs(comments: Boolean) {
+            introTab.setTextColor(if (comments) muted else accent)
+            commentsTab.setTextColor(if (comments) accent else muted)
+            introTab.isSelected = !comments
+            commentsTab.isSelected = comments
         }
+        fun selectTab(comments: Boolean) {
+            paintTabs(comments)
+            introBox.visibility = if (comments) View.GONE else View.VISIBLE
+            commentsBox.visibility = if (comments) View.VISIBLE else View.GONE
+            if (comments && !commentsBuilt) {
+                commentsBuilt = true
+                val section = social.commentsSection()
+                if (section != null) {
+                    commentsBox.addView(section.first, LinearLayout.LayoutParams(-1, -2))
+                    commentsDispose = section.second
+                } else {
+                    commentsBox.addView(text("暂无评论", 14f, muted).apply {
+                        setPadding(0, dp(10), 0, 0)
+                    })
+                }
+            }
+        }
+        introTab = button("简介", selected = true) { selectTab(false) }
+        commentsTab = button("评论与剧评") { selectTab(true) }
+        // Left/right on a tab moves to the other tab and selects it.
+        listOf(introTab to commentsTab, commentsTab to introTab).forEach { (from, to) ->
+            from.setOnKeyListener { _, keyCode, event ->
+                val toward = if (from === introTab)
+                    keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                else keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                if (toward && event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    selectTab(to === commentsTab)
+                    to.requestFocus()
+                    true
+                } else false
+            }
+        }
+        tabRow.addView(introTab, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        tabRow.addView(commentsTab, LinearLayout.LayoutParams(0, -2, 1f))
+        content.addView(tabRow)
+        content.addView(introBox)
+        content.addView(commentsBox)
+
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(content)
@@ -5403,46 +5449,119 @@ settingsAccountStatus?.text = accountSettingsLabel()
             .setPositiveButton("关闭", null)
             .create()
         dialog.setOnDismissListener {
-            commentsSection?.second?.invoke()
+            commentsDispose?.invoke()
             if (wasPlaying && foreground && screen == "player" && requestedAutoplay && !sleepStopped)
                 player?.play()
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         dialog.show()
+        introTab.requestFocus()
+
+        fun openRelated(related: RelatedWork) {
+            dialog.dismiss()
+            if (related.upcoming) {
+                Toast.makeText(this, "该剧待上线", Toast.LENGTH_SHORT).show()
+            } else {
+                saveProgress()
+                releasePlayer()
+                if (detailTrail.size >= 10) detailTrail.removeFirst()
+                detailTrail.addLast(
+                    DetailVisit(data, episodeIndex, group, detailCloudProgress, detailCloudScope))
+                openDetail(related.series, fromRelated = true)
+            }
+        }
+        // safe10: one horizontal poster row; poster, title, season, status.
+        fun posterRow(heading: String, works: List<RelatedWork>, markCurrent: Boolean) {
+            relatedBox.addView(text(heading, 16f).apply {
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(10), 0, dp(8))
+            })
+            if (works.isEmpty()) {
+                relatedBox.addView(text("暂无", 14f, muted))
+                return
+            }
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val hScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                clipToPadding = false
+                addView(line)
+            }
+            relatedBox.addView(hScroll)
+            works.forEach { work ->
+                val isCurrent = markCurrent && work.series.id == series.id
+                val card = column().apply {
+                    setPadding(dp(5), dp(5), dp(5), dp(8))
+                    contentDescription = work.series.title
+                }
+                focusStyle(card, isCurrent)
+                val poster = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setBackgroundColor(Color.DKGRAY)
+                }
+                card.addView(poster, LinearLayout.LayoutParams(-1, dp(148)))
+                loadCover(poster, work.series.cover)
+                card.addView(text(work.series.title, 13f).apply {
+                    maxLines = 2
+                    minLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(6), 0, 0)
+                })
+                val seasonText = RelatedWorks.seasonLabelOf(work)
+                card.addView(text(seasonText.ifBlank { " " }, 12f, muted).apply {
+                    maxLines = 1
+                    setPadding(0, dp(2), 0, 0)
+                })
+                card.addView(text(
+                    when {
+                        isCurrent -> "已上线 · 当前"
+                        work.upcoming -> "待上线"
+                        else -> "已上线"
+                    }, 12f, if (work.upcoming) muted else accent).apply {
+                    maxLines = 1
+                    setPadding(0, dp(2), 0, 0)
+                })
+                card.setOnClickListener {
+                    if (isCurrent)
+                        Toast.makeText(this, "正在看这一季", Toast.LENGTH_SHORT).show()
+                    else openRelated(work)
+                }
+                card.setOnFocusChangeListener { view, focused ->
+                    view.background = TvStyle.card(this, focused, isCurrent)
+                    if (focused) {
+                        loadCover(poster, work.series.cover)
+                        view.requestRectangleOnScreen(
+                            android.graphics.Rect(0, 0, view.width, view.height), false)
+                    }
+                }
+                line.addView(card, LinearLayout.LayoutParams(dp(116), -2).apply {
+                    rightMargin = dp(10)
+                })
+            }
+        }
         work(
             { repository.related(series.id) },
             { rows ->
                 if (!dialog.isShowing) return@work
                 relatedBox.removeAllViews()
-                val ordered = RelatedWorks.ordered(series, rows)
-                if (ordered.isEmpty()) {
-                    relatedBox.addView(text("暂无相关剧集", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
-                } else ordered.forEach { related ->
-                    val label = related.series.title +
-                        if (related.label.isNotBlank()) "  ·  ${related.label}" else ""
-                    addButton(relatedBox, label) {
-                        dialog.dismiss()
-                        if (related.upcoming) {
-                            Toast.makeText(this, "该剧待上线", Toast.LENGTH_SHORT).show()
-                        } else {
-                            saveProgress()
-                            releasePlayer()
-                            if (detailTrail.size >= 10) detailTrail.removeFirst()
-                            detailTrail.addLast(
-                                DetailVisit(data, episodeIndex, group, detailCloudProgress, detailCloudScope))
-                            openDetail(related.series, fromRelated = true)
-                        }
-                    }.apply {
-                        textSize = 15f
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    }
-                }
+                val (ownSeasons, others) = RelatedWorks.grouped(series, rows)
+                val currentSeason = RelatedWorks.currentSeasonNumber(series)
+                val currentWork = RelatedWork(
+                    series, "第${currentSeason}季", upcoming = false,
+                    seasonIndex = currentSeason, rawTag = "第${currentSeason}季",
+                )
+                val seasons = (ownSeasons + currentWork)
+                    .distinctBy { it.series.id }
+                    .sortedBy { RelatedWorks.seasonNumberOf(it) ?: Int.MAX_VALUE }
+                posterRow("本剧所有季", seasons, markCurrent = true)
+                posterRow("其它相关剧集", others, markCurrent = false)
             },
             {
                 if (dialog.isShowing) {
                     relatedBox.removeAllViews()
-                    relatedBox.addView(text("相关作品读取失败", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
+                    relatedBox.addView(text("相关作品读取失败", 14f, muted).apply {
+                        setPadding(0, dp(6), 0, 0)
+                    })
                 }
             },
         )

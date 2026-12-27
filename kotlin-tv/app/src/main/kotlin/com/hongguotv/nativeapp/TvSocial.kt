@@ -64,6 +64,9 @@ class TvSocial(
     private var failedAt = 0L
     private var timedStatus = "尚未读取"
     private val pages = linkedMapOf<Long, JSONObject>()
+    // safe10: last good first page per (series, episode, mode), shown if a
+    // later open fails after retries instead of an empty error.
+    private val commentCache = linkedMapOf<String, JSONObject>()
 
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density).toInt()
 
@@ -185,8 +188,8 @@ class TvSocial(
             setPadding(dp(12), dp(9), dp(12), dp(9))
         }
 
-    private fun button(text: String, action: () -> Unit) =
-        label(text).apply {
+    private fun button(text: String, size: Float = 15f, action: () -> Unit) =
+        label(text, size).apply {
             isFocusable = true
             isFocusableInTouchMode = false
             minHeight = dp(48)
@@ -386,10 +389,10 @@ class TvSocial(
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 if (inDialog) background = TvVisual.panel(activity)
             }
-        body.addView(label("评论与剧评", 22f))
+        body.addView(label("评论与剧评", 18f))
         val tabs = LinearLayout(activity)
         body.addView(tabs)
-        val status = label("匿名读取 · 点赞数量只读", 14f)
+        val status = label("匿名读取 · 点赞数量只读", 12f)
         body.addView(status)
         val scroll = ScrollView(activity)
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -418,7 +421,7 @@ class TvSocial(
                     orientation = LinearLayout.VERTICAL
                     isFocusable = true
                     isFocusableInTouchMode = false
-                    setPadding(dp(12), dp(10), dp(12), dp(12))
+                    setPadding(dp(10), dp(7), dp(10), dp(8))
                     background = TvStyle.card(activity, false)
                     contentDescription = "$author，$content"
                     setOnFocusChangeListener { _, focused ->
@@ -426,30 +429,30 @@ class TvSocial(
                     }
                 }
             card.addView(
-                label("$author  ·  赞 ${row.optLong("likes")}  ·  $date", 13f).apply {
+                label("$author  ·  赞 ${row.optLong("likes")}  ·  $date", 12f).apply {
                     setTextColor(TvStyle.muted)
-                    setPadding(0, 0, 0, dp(8))
+                    setPadding(0, 0, 0, dp(4))
                 }
             )
             card.addView(
-                label("", 20f).apply {
+                label("", 15f).apply {
                     text = emoji.render(content, textSize * 1.2f)
                     setPadding(0, 0, 0, 0)
-                    setLineSpacing(dp(6).toFloat(), 1f)
+                    setLineSpacing(dp(3).toFloat(), 1f)
                 }
             )
             card.setOnClickListener {
                 val expanded =
                     android.app.AlertDialog.Builder(activity)
                         .setTitle(author)
-                        .setMessage(emoji.render(content, dp(24).toFloat()))
+                        .setMessage(emoji.render(content, dp(20).toFloat()))
                         .setPositiveButton("关闭", null)
                         .create()
                 expanded.setOnDismissListener { if (card.isAttachedToWindow) card.requestFocus() }
                 expanded.show()
                 TvVisual.styleAlertDialog(expanded)
             }
-            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
         read = {
             if (!busy && more && !disposed) {
@@ -461,59 +464,77 @@ class TvSocial(
                 val request = RequestScope()
                 commentScope = request
                 worker.submit {
-                    try {
-                        val page =
-                            request.run {
+                    // safe10: comment endpoints fail transiently (signed app
+                    // API / website pages); retry with backoff instead of
+                    // making the viewer press confirm repeatedly.
+                    var page: JSONObject? = null
+                    var attempt = 0
+                    while (page == null && attempt < 3 && !disposed && !request.isCancelled) {
+                        attempt++
+                        try {
+                            page = request.run {
                                 if (mode)
                                     readReviews(ids.first, ids.second).getJSONObject("reviews")
                                 else readComments(ids.first, ids.second, sent)
                             }
-                        main.post {
-                            if (
-                                disposed ||
-                                    ticket != generation ||
-                                    batch != pageGeneration ||
-                                    mode != reviewMode
-                            )
-                                return@post
-                            busy = false
-                            val previousScroll = scroll.scrollY
-                            val rows = page.getJSONArray("items")
-                            for (i in 0 until rows.length()) {
-                                val row = rows.getJSONObject(i)
-                                if (seen.add(row.getString("id"))) addRow(row)
-                            }
-                            if (inDialog) scroll.post { if (!disposed) scroll.scrollTo(0, previousScroll) }
-                            more = !mode && page.getBoolean("hasMore")
-                            if (more) {
-                                val next = page.getString("nextCursor")
-                                if (!cursors.add(next)) {
-                                    more = false
-                                    status.text = "游标重复，停止自动加载；可重新打开重试。"
+                        } catch (_: Exception) {
+                            if (attempt < 3 && !disposed && !request.isCancelled) {
+                                main.post {
+                                    if (!disposed && ticket == generation &&
+                                        batch == pageGeneration && mode == reviewMode
+                                    ) load.text = "正在重试（$attempt/3）…"
                                 }
-                                cursor = next
-                            }
-                            status.text =
-                                if (mode) "官网节选 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
-                                else "已加载 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
-                            load.text = if (more) "加载更多评论" else if (mode) "官网剧评节选已读完" else "已到末尾"
-                        }
-                    } catch (_: Exception) {
-                        main.post {
-                            if (
-                                !disposed &&
-                                    ticket == generation &&
-                                    batch == pageGeneration &&
-                                    mode == reviewMode
-                            ) {
-                                busy = false
-                                load.text = "加载失败，按确认重试"
-                                status.text = "保留已有评论，重试使用原游标"
+                                try { Thread.sleep(800L * attempt) }
+                                catch (_: InterruptedException) { break }
                             }
                         }
                     }
+                    val result = page
+                    main.post {
+                        if (
+                            disposed ||
+                                ticket != generation ||
+                                batch != pageGeneration ||
+                                mode != reviewMode
+                        )
+                            return@post
+                        busy = false
+                        val cacheKey = "${ids.first}/${ids.second}/$mode"
+                        val effective = result ?: if (seen.isEmpty()) commentCache[cacheKey] else null
+                        if (effective == null) {
+                            load.text = "加载失败，按确认重试"
+                            status.text = "保留已有评论，重试使用原游标"
+                            return@post
+                        }
+                        if (result != null && sent.isBlank())
+                            synchronized(commentCache) {
+                                commentCache[cacheKey] = result
+                                while (commentCache.size > 8)
+                                    commentCache.remove(commentCache.keys.first())
+                            }
+                        val previousScroll = scroll.scrollY
+                        val rows = effective.getJSONArray("items")
+                        for (i in 0 until rows.length()) {
+                            val row = rows.getJSONObject(i)
+                            if (seen.add(row.getString("id"))) addRow(row)
+                        }
+                        if (inDialog) scroll.post { if (!disposed) scroll.scrollTo(0, previousScroll) }
+                        more = result != null && !mode && effective.getBoolean("hasMore")
+                        if (more) {
+                            val next = effective.getString("nextCursor")
+                            if (!cursors.add(next)) {
+                                more = false
+                                status.text = "游标重复，停止自动加载；可重新打开重试。"
+                            }
+                            cursor = next
+                        }
+                        status.text =
+                            if (result == null) "网络不稳，显示上次读取的评论"
+                            else if (mode) "官网节选 ${seen.size} 条 / 共 ${effective.optLong("total")} 条"
+                            else "已加载 ${seen.size} 条 / 共 ${effective.optLong("total")} 条"
+                        load.text = if (more) "加载更多评论" else if (mode) "官网剧评节选已读完" else "已到末尾"
+                    }
                 }
-            }
         }
         fun select(mode: Boolean) {
             pageGeneration++
@@ -531,7 +552,7 @@ class TvSocial(
         tabs.addView(button("整剧剧评") { select(true) }, LinearLayout.LayoutParams(0, -2, 1f))
         load = button("加载更多评论") { read() }
         body.addView(load)
-        body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 13f))
+        body.addView(label("上下浏览，到底继续加载。发送、回复未接入。", 11f))
         if (inDialog) body.addView(button("关闭") { close() })
         if (inDialog) scroll.viewTreeObserver.addOnScrollChangedListener {
             val y = scroll.scrollY

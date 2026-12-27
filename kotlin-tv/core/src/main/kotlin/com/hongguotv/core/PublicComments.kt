@@ -17,7 +17,7 @@ class PublicComments(http: OkHttpClient) {
             .newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .callTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
             .build()
     private val details = linkedMapOf<String, Pair<Long, String>>()
 

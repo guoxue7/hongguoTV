@@ -12,6 +12,12 @@ import android.widget.TextView
 /** safe8: in-app changelog. Newest first; add an entry every release. */
 internal object Changelog {
     val entries: List<Pair<String, List<String>>> = listOf(
+        "0.16.45-safe10" to listOf(
+            "剧集信息页「简介」与「评论与剧评」改为两个 TAB",
+            "评论加载失败自动重试，不用再反复按确认",
+            "评论与剧评字号减小，一屏显示更多",
+            "相关剧集分两排：本剧所有季、其它相关剧集，均带海报与上线状态",
+        ),
         "0.16.44-safe9" to listOf(
             "评论与剧评整合到剧集信息页面",
             "应用更名「红果TV」",
