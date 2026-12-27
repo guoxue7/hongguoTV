@@ -855,6 +855,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 showCatalog(load = true)
                 refreshAccountSection()
                 favoriteMonitor.check()
+                Changelog.showWhatsNewIfUpdated(this)
             }
         }
     }
@@ -1203,7 +1204,15 @@ settingsAccountStatus?.text = accountSettingsLabel()
         invalidatePage()
         screen = "catalog"
         releaseCatalogViews()
-        val shell = catalogShell?.takeIf { it.parent === root } ?: CatalogShell(this, phone = { anchor -> phoneConsole.show(anchor) }, account = { cloudAccount.show() }) { next -> switchTab(next) }.also {
+        val shell = catalogShell?.takeIf { it.parent === root } ?: CatalogShell(this, phone = { anchor -> phoneConsole.show(anchor) }, account = {
+                val shell = catalogShell
+                if (shell != null && shell.accountPanelOpen) shell.closeAccountPanel()
+                else if (shell != null) cloudAccount.panelItems()?.let { items ->
+                    shell.showAccountPanel(items.map { (label, action) ->
+                        label to { shell.closeAccountPanel(refocus = false); action() }
+                    })
+                }
+            }) { next -> switchTab(next) }.also {
             root.removeAllViews()
             root.setBackgroundColor(TvStyle.background)
             root.addView(it, FrameLayout.LayoutParams(-1, -1))
@@ -2626,6 +2635,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     })
                     lateinit var updates: TextView
                     updates = setting("检查更新") { updater.checkNow(updates) }
+                    setting("版本更新内容") { Changelog.showHistory(this) }
                     lateinit var license: TextView
                     license = setting("开源许可") {
                         tvTools.info("开源许可", "本原生版以 GPL-3.0 发布。\n内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：N3urda/hongguoTV。", license)
@@ -2970,6 +2980,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     accountFavoriteButton?.text = detailFavoriteLabel(data.series.id)
                 }
             }
+        lateinit var infoButton: TextView
+        infoButton = addButton(secondary, "剧集信息") { showSeriesInfo(infoButton) }
         lateinit var synopsisButton: TextView
         synopsisButton =
             addButton(secondary, if (synopsisExpanded) "收起简介" else "完整简介") {
@@ -2980,29 +2992,23 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 scroll.post { scroll.scrollTo(0, previousScroll) }
             }
         content.addView(hero)
-        content.addView(text("选集分组 · 共 ${data.episodes.size} 集", 12f, muted).apply {
+        content.addView(text("选集 · 共 ${data.episodes.size} 集", 12f, muted).apply {
             setPadding(0, dp(12), 0, dp(6))
         })
-        group = group.coerceIn(0, data.episodes.lastIndex / 20)
         val selector = EpisodeSelectorView(
-            this, data.episodes.size, episodeIndex, group, resumeIndex, progress?.completed == true,
-            onGroup = { index ->
-                group = index
-                showDetail(true)
-                root.findViewWithTag<View>("episode-group-$index")?.requestFocus()
-            },
+            this, data.episodes.size, episodeIndex, resumeIndex, progress?.completed == true,
             onJump = { focused, anchor ->
                 tvTools.episodePicker(data.episodes.size, focused, anchor, ::playSelectedEpisode)
             },
             onSelect = ::playSelectedEpisode,
+            allWatched = watched,
         )
         content.addView(selector)
-        val groupButtons = selector.groupButtons
         val jump = selector.jump
         val episodes = selector.episodes
         val primary = listOf(play, detailComments)
         play.setTextColor(accent)
-        val secondaryActions = listOf(accountFavoriteButton!!, synopsisButton)
+        val secondaryActions = listOf(accountFavoriteButton!!, infoButton, synopsisButton)
         secondaryActions.forEach {
             it.textSize = 13f
             it.setTextColor(muted)
@@ -3018,18 +3024,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
             v.nextFocusUpId = primary[minOf(i, primary.lastIndex)].id
             v.nextFocusLeftId = secondaryActions.getOrNull(i - 1)?.id ?: v.id
             v.nextFocusRightId = secondaryActions.getOrNull(i + 1)?.id ?: v.id
-            v.nextFocusDownId = groupButtons[group].id
+            v.nextFocusDownId = jump.id
         }
-        groupButtons.forEachIndexed { index, item ->
-            item.nextFocusLeftId = groupButtons.getOrNull(index - 1)?.id ?: item.id
-            item.nextFocusRightId = groupButtons.getOrNull(index + 1)?.id ?: jump.id
-            item.nextFocusUpId = secondaryActions.first().id
-            item.nextFocusDownId = episodes.firstOrNull()?.id ?: item.id
-        }
-        jump.nextFocusLeftId = groupButtons.last().id
+        jump.nextFocusLeftId = secondaryActions.last().id
         jump.nextFocusUpId = secondaryActions.last().id
-        jump.nextFocusDownId = episodes.firstOrNull()?.id ?: jump.id
-        episodes.take(10).forEach { it.nextFocusUpId = groupButtons[group].id }
+        jump.nextFocusDownId = episodes.getOrNull(episodeIndex)?.id ?: jump.id
+        episodes.take(10).forEach { it.nextFocusUpId = jump.id }
         fun showProducer(producer: Producer?) {
             production = producer
             producerButton.text = producer?.let { "制作方：${it.name} · 查看作品 ›" } ?: "制作方：暂无资料"
@@ -3108,7 +3108,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
             cloudAccount.refreshFavorites()
         if (focusEpisode)
             episodes
-                .getOrNull((episodeIndex - group * 20).coerceIn(0, episodes.lastIndex))
+                .getOrNull(episodeIndex.coerceIn(0, episodes.lastIndex))
                 ?.requestFocus()
         else play.requestFocus()
     }
@@ -5150,6 +5150,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView
         comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
+        lateinit var info: TextView
+        info = item(secondary, "剧集信息", "series-info") { showSeriesInfo(info) }
         lateinit var more: TextView
         more = item(secondary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
         val upcoming = nextSeriesCandidate
@@ -5369,6 +5371,80 @@ settingsAccountStatus?.text = accountSettingsLabel()
         playEpisode(index, if (saved?.episodeId == data.episodes[index] && !saved.completed) saved.position else 0)
     }
 
+
+    /** safe8: full series info — intro, meta and tappable related series. */
+    private fun showSeriesInfo(anchor: View) {
+        val data = detail ?: return
+        val series = data.series
+        val wasPlaying = screen == "player" && player?.isPlaying == true
+        if (wasPlaying) player?.pause()
+        val content = column().apply { setPadding(dp(24), dp(16), dp(24), dp(16)) }
+        content.addView(text(series.title, 22f).apply { setTypeface(null, Typeface.BOLD) })
+        val meta = listOf("共 ${data.episodes.size} 集", series.badge, series.tags)
+            .filter { it.isNotBlank() }.distinct().joinToString("  ·  ")
+        content.addView(text(meta, 14f, muted).apply { setPadding(0, dp(8), 0, dp(8)) })
+        content.addView(text("简介", 16f).apply { setTypeface(null, Typeface.BOLD) })
+        content.addView(text(series.description.ifBlank { "暂无简介" }, 15f, muted).apply {
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, dp(6), 0, dp(14))
+        })
+        content.addView(text("相关剧集", 16f).apply { setTypeface(null, Typeface.BOLD) })
+        val relatedBox = column()
+        relatedBox.addView(text("正在读取相关作品…", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
+        content.addView(relatedBox)
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .create()
+        dialog.setOnDismissListener {
+            if (wasPlaying && foreground && screen == "player" && requestedAutoplay && !sleepStopped)
+                player?.play()
+            if (anchor.isAttachedToWindow) anchor.requestFocus()
+        }
+        dialog.show()
+        work(
+            { repository.related(series.id) },
+            { rows ->
+                if (!dialog.isShowing) return@work
+                relatedBox.removeAllViews()
+                val ordered = RelatedWorks.ordered(series, rows)
+                if (ordered.isEmpty()) {
+                    relatedBox.addView(text("暂无相关剧集", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
+                } else ordered.forEach { related ->
+                    val label = related.series.title +
+                        if (related.label.isNotBlank()) "  ·  ${related.label}" else ""
+                    addButton(relatedBox, label) {
+                        dialog.dismiss()
+                        if (related.upcoming) {
+                            Toast.makeText(this, "该剧待上线", Toast.LENGTH_SHORT).show()
+                        } else {
+                            saveProgress()
+                            releasePlayer()
+                            if (detailTrail.size >= 10) detailTrail.removeFirst()
+                            detailTrail.addLast(
+                                DetailVisit(data, episodeIndex, group, detailCloudProgress, detailCloudScope))
+                            openDetail(related.series, fromRelated = true)
+                        }
+                    }.apply {
+                        textSize = 15f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                }
+            },
+            {
+                if (dialog.isShowing) {
+                    relatedBox.removeAllViews()
+                    relatedBox.addView(text("相关作品读取失败", 14f, muted).apply { setPadding(0, dp(6), 0, 0) })
+                }
+            },
+        )
+    }
+
     private fun showEpisodePanel(anchor: View) {
         val data = detail ?: return
         if (episodePanel != null) { episodePanel?.dismiss(); return }
@@ -5533,8 +5609,10 @@ settingsAccountStatus?.text = accountSettingsLabel()
         val token = ++seasonGeneration
         playbackText.text = "正在查找下一季…"
         work({
-            RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) {
-                repository.related(it)
+            // safe8: the retry bypasses the related-works cache, otherwise it
+            // re-reads the same empty/stale rows and falls to related autoplay.
+            RelatedWorks.nextSeason(current.series, repository.related(current.series.id, force = attempt > 0)) {
+                repository.related(it, force = attempt > 0)
             }?.let { repository.detail(it.series) }
         }, { result ->
             if (token != seasonGeneration) return@work
@@ -5719,6 +5797,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
             showCatalog()
             return
         }
+        if (screen == "catalog" && catalogShell?.closeAccountPanel() == true) return
         // Navigation is the outermost level on every page, including the scan action.
         if (screen == "catalog" && catalogShell?.hasNavigationFocus == true) {
             confirmExit()

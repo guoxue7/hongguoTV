@@ -573,6 +573,29 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         )
     }
 
+
+    /**
+     * safe8: rows for the sidebar side-panel account menu: saved accounts
+     * (tap switches immediately), then "..." for account settings, then add.
+     * Null when busy/closed (a toast explains).
+     */
+    fun panelItems(): List<Pair<String, () -> Unit>>? {
+        if (closed) return null
+        if (busy) {
+            toast("账号操作进行中，请稍候")
+            return null
+        }
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        savedAccounts.forEach { account ->
+            val current = account.id == activeAccountId && credentials != null
+            items += (if (current) "${account.nickname}（当前）" else account.nickname) to
+                { if (!current) switchAccount(account) }
+        }
+        items += "..." to { showAccountMenu() }
+        items += "添加账号（扫码登录）" to { qrLogin() }
+        return items
+    }
+
     private fun showAccountMenu() {
         if (closed) return
         if (busy) {

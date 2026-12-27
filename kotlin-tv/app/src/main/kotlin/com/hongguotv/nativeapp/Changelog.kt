@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.hongguotv.nativeapp
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Typeface
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/** safe8: in-app changelog. Newest first; add an entry every release. */
+internal object Changelog {
+    val entries: List<Pair<String, List<String>>> = listOf(
+        "0.16.43-safe8" to listOf(
+            "左侧边栏最下方设置与账号上下对调位置",
+            "点击账号在右侧显示账号切换菜单，直接切换；下方「...」进入账号设置",
+            "跨季连播改为从红果相关作品查找下一季，修复「急诊摸鱼王」等剧集接不上",
+            "新增剧集信息按钮：简介、集数与相关剧集（详情页与播放器）",
+            "选集一次显示所有剧集，区分已观看与正在观看",
+            "更新后显示版本更新内容，设置-关于应用可查看以往更新",
+        ),
+        "0.16.42-safe7" to listOf(
+            "修复播完一季不接下一季、反而播放其他剧",
+            "切换账号后直接打开首页",
+        ),
+        "0.16.41-safe6" to listOf(
+            "账号切换时历史、收藏、搜索与首页等个性化信息全部同步",
+            "桌面图标资源改名，解决电视桌面图标不更新",
+        ),
+        "0.16.40-safe5" to listOf(
+            "切换账号立即生效",
+            "看完整部后自动接相关剧单下一部默认开启",
+            "更新下载并安装一次完成",
+        ),
+        "0.16.39-safe4" to listOf(
+            "默认设置调整：自动降低清晰度关、弹幕字号 14、常驻播放进度开",
+            "扫码移入设置；点击账号直接显示账号列表切换",
+            "设置随账号同步；每次启动检查更新；检查更新移入关于应用",
+        ),
+        "0.16.38-safe3" to listOf(
+            "改为 GitHub 编译发布，应用内自动检查更新（仅 GitHub 官方地址）",
+            "应用更名「红果」，更换新图标",
+            "切换及登录账号移到首页左侧边栏下部明显位置",
+        ),
+    )
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("changelog", Context.MODE_PRIVATE)
+
+    /** Show what's-new once per version, on first launch after an update. */
+    fun showWhatsNewIfUpdated(activity: Activity) {
+        val current = BuildConfig.VERSION_NAME
+        val prefs = prefs(activity)
+        if (prefs.getString("lastSeenVersion", null) == current) return
+        prefs.edit().putString("lastSeenVersion", current).apply()
+        val entry = entries.firstOrNull { it.first == current } ?: return
+        show(activity, "版本更新内容 · $current", listOf(entry))
+    }
+
+    fun showHistory(activity: Activity) =
+        show(activity, "版本更新内容", entries)
+
+    private fun show(activity: Activity, title: String, shown: List<Pair<String, List<String>>>) {
+        val density = activity.resources.displayMetrics.density
+        fun dp(n: Int) = (n * density).toInt()
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+        }
+        shown.forEach { (version, lines) ->
+            content.addView(TextView(activity).apply {
+                text = version
+                textSize = 17f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(TvStyle.text)
+                setPadding(0, dp(10), 0, dp(4))
+            })
+            lines.forEach { line ->
+                content.addView(TextView(activity).apply {
+                    text = "· $line"
+                    textSize = 15f
+                    setTextColor(TvStyle.muted)
+                    setLineSpacing(dp(3).toFloat(), 1f)
+                    setPadding(dp(8), dp(2), 0, dp(2))
+                })
+            }
+        }
+        val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }
+        AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+}

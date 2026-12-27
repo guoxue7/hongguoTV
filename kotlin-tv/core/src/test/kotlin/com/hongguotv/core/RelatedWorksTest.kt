@@ -299,4 +299,20 @@ class RelatedWorksTest {
             client.reserve(AccountCredentials("test-only"), RelatedWorks.parse(data, "111")[1])
         }
     }
+
+    @Test
+    fun nextSeasonFromRelatedWorksNumberedAndSameTitle() {
+        val current = Series("1", "急诊摸鱼王")
+        val numbered = RelatedWork(Series("2", "急诊摸鱼王2"), "", false, 0)
+        assertEquals(numbered, RelatedWorks.nextSeason(current, listOf(numbered)))
+        val bracketed = RelatedWork(Series("3", "急诊摸鱼王（2）"), "", false, 0)
+        assertEquals(bracketed, RelatedWorks.nextSeason(current, listOf(bracketed)))
+        val sameTitle = RelatedWork(Series("4", "急诊摸鱼王"), "", false, 0)
+        assertEquals(sameTitle, RelatedWorks.nextSeason(current, listOf(sameTitle)))
+        // Two same-title candidates stay ambiguous; season 1 is not next after season 2.
+        assertNull(RelatedWorks.nextSeason(current, listOf(sameTitle, sameTitle.copy(series = Series("5", "急诊摸鱼王")))))
+        assertNull(RelatedWorks.nextSeason(Series("9", "急诊摸鱼王第二季"), listOf(sameTitle)))
+        val tagged = RelatedWork(Series("6", "急诊摸鱼王之妙手回春"), "第2季", false, 0, "第2季")
+        assertEquals(tagged, RelatedWorks.nextSeason(current, listOf(tagged)) { emptyList() })
+    }
 }

@@ -32,7 +32,9 @@ object RelatedWorks {
     // A final season may end in 「完结篇」: 「…第三季完结篇」 is season 3 of 「…」. Only that edition:
     // 「第X季」 elsewhere in a title can be part of the name itself (「爱在第三季的我们」).
     private val seasonWithEdition =
-        Regex("第([0-9零〇一二两三四五六七八九十百]+)季\\s*(?:完结篇|完結篇|完结|大结局|终章|上|中|下)?$")
+        Regex("第([0-9零〇一二两三四五六七八九十百]+)[季部]\\s*(?:完结篇|完結篇|完结|大结局|终章|上|中|下)?$")
+    // safe8: 「急诊摸鱼王2」「急诊摸鱼王（2）」 style numbering with no 季 marker.
+    private val numberedSuffix = Regex("(?:[（(]([0-9]{1,3})[）)]|([0-9]{1,3}))\\s*(?:完结篇|完结|大结局|终章)?$")
     // A raw 相关作品 tag that names a season, e.g. 「第3季」; 「同IP」 and anything else do not.
     private val seasonTag = Regex("^第\\s*([0-9零〇一二两三四五六七八九十百]+)\\s*季$")
 
@@ -53,8 +55,15 @@ object RelatedWorks {
     /** The season marker in [title]: the title before it and its number (null if unreadable). */
     private fun marker(title: String): Pair<String, Int?>? {
         val trimmed = title.trim()
-        val match = seasonSuffix.find(trimmed) ?: seasonWithEdition.find(trimmed) ?: return null
-        return trimmed.substring(0, match.range.first) to seasonNumber(match.groupValues[1])
+        val match = seasonSuffix.find(trimmed) ?: seasonWithEdition.find(trimmed)
+        if (match != null)
+            return trimmed.substring(0, match.range.first) to seasonNumber(match.groupValues[1])
+        val numbered = numberedSuffix.find(trimmed) ?: return null
+        val stemPart = trimmed.substring(0, numbered.range.first)
+        // A bare trailing number only counts when a real title remains before it.
+        if (stemPart.count { !it.isWhitespace() } < 2) return null
+        val number = (numbered.groupValues[1].ifEmpty { numbered.groupValues[2] }).toIntOrNull()
+        return stemPart to number?.takeIf { it in 2..999 }
     }
 
     /** The season Hongguo itself tagged on [work]; null for 「同IP」, a missing tag or a synthesised one. */
@@ -77,13 +86,33 @@ object RelatedWorks {
         val number = if (own == null) 1 else own.second ?: return null
         val currentStem = stem(title)
         if (currentStem.isBlank()) return null
-        return rows.distinctBy { it.series.id }.filter { row ->
+        val playable = rows.distinctBy { it.series.id }
+            .filter { !it.upcoming && it.series.id != current.id }
+        playable.filter { row ->
             val candidateTitle = row.series.title.trim()
             val fromTitle = marker(candidateTitle)?.second
-            val index = row.seasonIndex.takeIf { it > 0 } ?: fromTitle
-            !row.upcoming && row.series.id != current.id && index == number + 1 &&
+            val index = row.seasonIndex.takeIf { it > 0 } ?: fromTitle ?: taggedSeason(row)
+            index == number + 1 &&
                 (fromTitle == null || fromTitle == index) &&
                 stem(candidateTitle) == currentStem
+        }.singleOrNull()?.let { return it }
+        // safe8, from Hongguo's 相关作品 cell: a lone work with the exact same
+        // title under a different id is the next season reusing the name
+        // (「急诊摸鱼王」 → 「急诊摸鱼王」), provided nothing contradicts it.
+        playable.filter { row ->
+            stem(row.series.title) == currentStem &&
+                marker(row.series.title.trim())?.second.let { it == number + 1 || (it == null && own == null) } &&
+                (row.seasonIndex <= 0 || row.seasonIndex == number + 1) &&
+                taggedSeason(row).let { it == null || it == number + 1 }
+        }.singleOrNull()?.let { return it }
+        // Hongguo tags/indexes it as season N+1 and the title still carries the
+        // current stem (subtitle added): unique candidate only.
+        return playable.filter { row ->
+            val index = row.seasonIndex.takeIf { it > 0 } ?: taggedSeason(row)
+            val candidateStem = stem(row.series.title)
+            index == number + 1 && candidateStem != currentStem &&
+                (candidateStem.contains(currentStem) || currentStem.contains(candidateStem)) &&
+                marker(row.series.title.trim())?.second.let { it == null || it == number + 1 }
         }.singleOrNull()
     }
 
@@ -104,6 +133,12 @@ object RelatedWorks {
             .singleOrNull()?.takeUnless { it.upcoming } ?: return null
         if (candidate.seasonIndex > 0 && candidate.seasonIndex != number + 1) return null
         marker(candidate.series.title.trim())?.let { if (it.second != number + 1) return null }
+        // safe8: tagged 第N+1季 and the stems still share a long common prefix:
+        // Hongguo's own tag plus title kinship is enough, no back-check needed.
+        val a = stem(current.title)
+        val b = stem(candidate.series.title)
+        val common = a.zip(b).takeWhile { (x, y) -> x == y }.size
+        if (common >= minOf(4, minOf(a.length, b.length))) return candidate
         val back = try { relatedOf(candidate.series.id) } catch (_: IOException) { return null }
         val currentAsSeen = back.singleOrNull { it.series.id == current.id } ?: return null
         return candidate.takeIf { taggedSeason(currentAsSeen) == number }
@@ -121,7 +156,7 @@ object RelatedWorks {
             val tagged = taggedSeason(row)
             val season = tagged ?: row.seasonIndex.takeIf { it > 0 } ?: marker(row.series.title)?.second ?: 1
             !row.upcoming && row.series.id != current.id &&
-                ((tagged == null && stem(row.series.title) != currentStem) || season > currentSeason)
+                (tagged == null || season > currentSeason)
         }
     }
 

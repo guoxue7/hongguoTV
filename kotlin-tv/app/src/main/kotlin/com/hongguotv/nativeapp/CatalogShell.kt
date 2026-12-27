@@ -20,13 +20,18 @@ internal class CatalogShell(
     private val phone: (View) -> Unit = {},
     private val account: (View) -> Unit = {},
     private val navigate: (Int) -> Unit,
-) : LinearLayout(context) {
+) : FrameLayout(context) {
     val body = LinearLayout(context).apply { orientation = VERTICAL }
     private val rail = LinearLayout(context).apply { orientation = VERTICAL }
     private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 6 to "设置")
     private val buttons = mutableListOf<TextView>()
     private lateinit var accountButton: TextView
-    private val focusables: List<TextView> get() = buttons + accountButton
+    // safe8: visual order is destinations..., 账号, 设置 (swapped at the rail bottom).
+    private val focusables: List<TextView>
+        get() = buttons.dropLast(1) + accountButton + buttons.takeLast(1)
+    private var accountPanel: LinearLayout? = null
+    private val accountPanelRows = mutableListOf<TextView>()
+    val accountPanelOpen: Boolean get() = accountPanel != null
 
     /** 侧栏下部账号入口：显示当前昵称，未登录显示「登录账号」。 */
     fun setAccountLabel(label: String) {
@@ -43,8 +48,9 @@ internal class CatalogShell(
 
     init {
         val compact = resources.configuration.screenHeightDp < 480
-        orientation = HORIZONTAL
         setBackgroundColor(TvStyle.background)
+        val horizontal = LinearLayout(context).apply { orientation = HORIZONTAL }
+        addView(horizontal, LayoutParams(-1, -1))
         rail.setPadding(dp(12), dp(if (compact) 12 else 20), dp(12), dp(if (compact) 12 else 16))
         rail.setBackgroundColor(TvStyle.background)
         rail.addView(ImageView(context).apply {
@@ -53,31 +59,7 @@ internal class CatalogShell(
             contentDescription = "红果"
             isFocusable = false
             (drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = false
-        }, LayoutParams(-1, dp(if (compact) 40 else 56)).apply { bottomMargin = dp(if (compact) 12 else 24) })
-        destinations.forEach { (index, label) ->
-            if (index == 6) rail.addView(Space(context), LayoutParams(1, 0, 1f))
-            val button = TextView(context).apply {
-                id = View.generateViewId()
-                text = label
-                textSize = if (compact) 13f else 14f
-                maxLines = 1
-                isFocusable = true
-                isClickable = true
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(if (compact) 6 else 10), dp(8), dp(if (compact) 6 else 10))
-                compoundDrawablePadding = dp(9)
-                setCompoundDrawablesWithIntrinsicBounds(TvGlyph(index, dp(18), TvStyle.muted), null, null, null)
-                isSelected = index == selectedDestination
-                fun paint() {
-                    paintNavigation(this)
-                }
-                setOnFocusChangeListener { _, _ -> paint() }
-                setOnClickListener { if (index != selectedDestination) navigate(index) else restoreContent() }
-                paint()
-            }
-            buttons += button
-            rail.addView(button, LayoutParams(-1, dp(if (compact) 28 else 38)).apply { bottomMargin = dp(if (compact) 2 else 6) })
-        }
+        }, LinearLayout.LayoutParams(-1, dp(if (compact) 40 else 56)).apply { bottomMargin = dp(if (compact) 12 else 24) })
         accountButton = TextView(context).apply {
             id = View.generateViewId()
             text = "登录账号"
@@ -95,18 +77,103 @@ internal class CatalogShell(
             setOnClickListener { account(this) }
             paintNavigation(this)
         }
-        rail.addView(accountButton, LayoutParams(-1, dp(if (compact) 32 else 44)).apply {
-            topMargin = dp(if (compact) 4 else 10)
-        })
+        destinations.forEach { (index, label) ->
+            if (index == 6) {
+                rail.addView(Space(context), LinearLayout.LayoutParams(1, 0, 1f))
+                // safe8: 账号 above 设置 at the bottom of the rail.
+                rail.addView(accountButton, LinearLayout.LayoutParams(-1, dp(if (compact) 32 else 44)).apply {
+                    bottomMargin = dp(if (compact) 2 else 6)
+                })
+            }
+            val button = TextView(context).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = if (compact) 13f else 14f
+                maxLines = 1
+                isFocusable = true
+                isClickable = true
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(if (compact) 6 else 10), dp(8), dp(if (compact) 6 else 10))
+                compoundDrawablePadding = dp(9)
+                setCompoundDrawablesWithIntrinsicBounds(TvGlyph(index, dp(18), TvStyle.muted), null, null, null)
+                isSelected = index == selectedDestination
+                fun paint() {
+                    paintNavigation(this)
+                }
+                setOnFocusChangeListener { _, _ -> paint() }
+                setOnClickListener { closeAccountPanel(refocus = false); if (index != selectedDestination) navigate(index) else restoreContent() }
+                paint()
+            }
+            buttons += button
+            rail.addView(button, LinearLayout.LayoutParams(-1, dp(if (compact) 28 else 38)).apply { bottomMargin = dp(if (compact) 2 else 6) })
+        }
         val railScroll = ScrollView(context).apply {
             isFillViewport = true
             isFocusable = false
             isVerticalScrollBarEnabled = false
             addView(rail, FrameLayout.LayoutParams(-1, -2))
         }
-        addView(railScroll, LayoutParams(dp(112), -1))
+        horizontal.addView(railScroll, LinearLayout.LayoutParams(dp(112), -1))
         body.setPadding(dp(24), dp(18), dp(24), dp(16))
-        addView(body, LayoutParams(0, -1, 1f))
+        horizontal.addView(body, LinearLayout.LayoutParams(0, -1, 1f))
+    }
+
+
+    /** safe8: account switch menu as a side panel right of the rail, not a modal. */
+    fun showAccountPanel(items: List<Pair<String, () -> Unit>>) {
+        closeAccountPanel(refocus = false)
+        val compact = resources.configuration.screenHeightDp < 480
+        val panel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = TvStyle.shape(context, TvStyle.surface, TvStyle.outline, radius = 14)
+            elevation = dp(8).toFloat()
+        }
+        panel.addView(TextView(context).apply {
+            text = "切换账号"
+            textSize = 13f
+            setTextColor(TvStyle.muted)
+            setPadding(dp(10), dp(2), dp(10), dp(8))
+        })
+        accountPanelRows.clear()
+        items.forEach { (label, action) ->
+            val row = TextView(context).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = if (compact) 14f else 16f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                isFocusable = true
+                isClickable = true
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                fun paint() {
+                    background = TvStyle.shape(context,
+                        if (hasFocus()) TvStyle.text else Color.TRANSPARENT, radius = 10)
+                    setTextColor(if (hasFocus()) TvStyle.background else TvStyle.text)
+                }
+                setOnFocusChangeListener { _, _ -> paint() }
+                setOnClickListener { action() }
+                paint()
+            }
+            accountPanelRows += row
+            panel.addView(row, LinearLayout.LayoutParams(-1, dp(if (compact) 38 else 46)))
+        }
+        accountPanel = panel
+        addView(panel, LayoutParams(dp(270), -2, android.view.Gravity.BOTTOM or android.view.Gravity.START).apply {
+            leftMargin = dp(118)
+            bottomMargin = dp(if (compact) 10 else 16)
+        })
+        accountPanelRows.firstOrNull()?.requestFocus()
+    }
+
+    fun closeAccountPanel(refocus: Boolean = true): Boolean {
+        val panel = accountPanel ?: return false
+        accountPanel = null
+        accountPanelRows.clear()
+        removeView(panel)
+        if (refocus) accountButton.requestFocus()
+        return true
     }
 
     private fun paintNavigation(button: TextView) {
@@ -155,6 +222,21 @@ internal class CatalogShell(
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val focused = findFocus()
+        if (accountPanel != null && focused in accountPanelRows) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val i = accountPanelRows.indexOf(focused)
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP ->
+                        accountPanelRows[(i - 1).coerceAtLeast(0)].requestFocus()
+                    KeyEvent.KEYCODE_DPAD_DOWN ->
+                        accountPanelRows[(i + 1).coerceAtMost(accountPanelRows.lastIndex)].requestFocus()
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_BACK -> closeAccountPanel()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> Unit
+                    else -> return super.dispatchKeyEvent(event)
+                }
+            }
+            return true
+        }
         val index = focusables.indexOf(focused)
         if (index >= 0 && event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {

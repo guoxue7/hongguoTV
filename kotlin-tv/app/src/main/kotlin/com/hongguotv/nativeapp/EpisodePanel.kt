@@ -18,7 +18,6 @@ class EpisodePanel(
     private val columns: Int = 10,
     private val touchMode: Boolean = false,
 ) {
-    private var group = current / 20
     private var host: LinearLayout? = null
     private lateinit var anchor: View
     private val content = LinearLayout(activity).apply {
@@ -50,23 +49,22 @@ class EpisodePanel(
         closed()
     }
 
-    private fun render(focusGroup: Boolean = false) {
+    private fun render() {
         content.removeAllViews()
+        // safe8: all episodes at once in a capped scroll grid, focus on current.
         val selector = EpisodeSelectorView(
-            activity, count, current, group, lastWatched, lastCompleted,
-            onGroup = { next -> group = next; render(focusGroup = true) },
+            activity, count, current, lastWatched, lastCompleted,
             onJump = { focusedEpisode, view -> locate(focusedEpisode, view) { target -> if (target in 0 until count) select(target) } },
             onSelect = select,
             transparent = true,
             showJump = false,
             columns = columns,
             touchMode = touchMode,
+            gridHeightDp = 300,
         )
         content.addView(selector)
-        selector.groupButtons.forEach { it.nextFocusUpId = anchor.id }
-        selector.jump.nextFocusUpId = anchor.id
-        downPaths.forEach { (view, _) -> view.nextFocusDownId = selector.groupButtons[group].id }
-        if (focusGroup) selector.groupButtons[group].requestFocus()
-        else (selector.episodes.getOrNull(current - group * 20) ?: selector.jump).requestFocus()
+        selector.episodes.take(columns).forEach { it.nextFocusUpId = anchor.id }
+        downPaths.forEach { (view, _) -> view.nextFocusDownId = selector.episodes.getOrNull(current)?.id ?: anchor.id }
+        selector.episodes.getOrNull(current)?.requestFocus()
     }
 }
