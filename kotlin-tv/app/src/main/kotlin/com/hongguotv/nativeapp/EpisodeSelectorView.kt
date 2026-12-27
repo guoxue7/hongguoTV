@@ -17,16 +17,16 @@ import android.widget.*
 internal class EpisodeSelectorView(
     context: Context,
     count: Int,
-    current: Int,
-    lastWatched: Int?,
-    lastCompleted: Boolean,
+    private val current: Int,
+    private val lastWatched: Int?,
+    private val lastCompleted: Boolean,
     onJump: (Int, View) -> Unit,
     onSelect: (Int) -> Unit,
     private val transparent: Boolean = false,
     private val showJump: Boolean = true,
     columns: Int = 10,
     private val touchMode: Boolean = false,
-    allWatched: Boolean = false,
+    private val allWatched: Boolean = false,
     gridHeightDp: Int = 0,
 ) : LinearLayout(context) {
     val episodes = mutableListOf<View>()

@@ -21,8 +21,8 @@ internal class CatalogShell(
     private val account: (View) -> Unit = {},
     private val navigate: (Int) -> Unit,
 ) : FrameLayout(context) {
-    val body = LinearLayout(context).apply { orientation = VERTICAL }
-    private val rail = LinearLayout(context).apply { orientation = VERTICAL }
+    val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val rail = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val destinations = listOf(0 to "首页", 8 to "随心看", 1 to "找剧", 7 to "搜索", 2 to "排行榜", 3 to "我的", 6 to "设置")
     private val buttons = mutableListOf<TextView>()
     private lateinit var accountButton: TextView
@@ -49,7 +49,7 @@ internal class CatalogShell(
     init {
         val compact = resources.configuration.screenHeightDp < 480
         setBackgroundColor(TvStyle.background)
-        val horizontal = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val horizontal = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         addView(horizontal, LayoutParams(-1, -1))
         rail.setPadding(dp(12), dp(if (compact) 12 else 20), dp(12), dp(if (compact) 12 else 16))
         rail.setBackgroundColor(TvStyle.background)
