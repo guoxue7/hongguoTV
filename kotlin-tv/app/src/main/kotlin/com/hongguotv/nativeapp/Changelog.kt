@@ -12,6 +12,9 @@ import android.widget.TextView
 /** safe8: in-app changelog. Newest first; add an entry every release. */
 internal object Changelog {
     val entries: List<Pair<String, List<String>>> = listOf(
+        "0.16.46-safe11" to listOf(
+            "修复老盒子/老电视上剧集不显示、检查更新报证书错误：内置新版根证书",
+        ),
         "0.16.45-safe10" to listOf(
             "剧集信息页「简介」与「评论与剧评」改为两个 TAB",
             "评论加载失败自动重试，不用再反复按确认",

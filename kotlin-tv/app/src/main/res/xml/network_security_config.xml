@@ -4,6 +4,18 @@
     M3 加固方向：伴机升级 TLS（自签证书）或固定 .local 主机名后收紧回 false。
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false"/>
+    <base-config cleartextTrafficPermitted="false">
+        <!-- safe11: old boxes lack ISRG/DigiCert roots in the system store;
+             trust the bundled copies (res/raw, same PEMs as core TlsCompat)
+             in addition to system roots. API 24+ platform paths only;
+             OkHttp paths use TlsCompat so API 23 is covered too. -->
+        <trust-anchors>
+            <certificates src="system"/>
+            <certificates src="@raw/isrg_root_x1"/>
+            <certificates src="@raw/isrg_root_x2"/>
+            <certificates src="@raw/digicert_global_root_g2"/>
+            <certificates src="@raw/digicert_global_root_g3"/>
+        </trust-anchors>
+    </base-config>
     <domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="true">douyinvod.com</domain><domain includeSubdomains="true">byteicdn.com</domain><domain includeSubdomains="true">byteimg.com</domain></domain-config>
 </network-security-config>

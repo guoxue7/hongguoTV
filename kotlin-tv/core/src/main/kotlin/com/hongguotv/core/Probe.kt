@@ -5,7 +5,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 
 fun main(args: Array<String>) {
-    val repository = if (args.contains("--http1")) ContentRepository(http = OkHttpClient.Builder()
+    val repository = if (args.contains("--http1")) ContentRepository(http = TlsCompat.apply(OkHttpClient.Builder())
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build()) else ContentRepository()
     if (args.contains("--verify-directory")) {
         try {

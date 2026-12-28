@@ -267,7 +267,15 @@ class AppUpdater(
                             ready = false
                             retryAfter = System.currentTimeMillis() + 30 * 60 * 1000L
                             updateStatus(
-                                if (e is IOException) e.message ?: "更新失败，请重试" else "更新校验失败，请重试"
+                                when {
+                                    // safe11: old boxes may still hit TLS failures on
+                                    // endpoints with newer roots; say so in plain words.
+                                    generateSequence(e as Throwable) { it.cause }
+                                        .any { it is javax.net.ssl.SSLException } ->
+                                        "安全连接失败（证书问题，常见于系统较旧的盒子），请重试或手动安装新版"
+                                    e is IOException -> e.message ?: "更新失败，请重试"
+                                    else -> "更新校验失败，请重试"
+                                }
                             )
                             renderActions()
                         }

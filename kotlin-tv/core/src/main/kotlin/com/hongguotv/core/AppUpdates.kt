@@ -97,7 +97,7 @@ class AppUpdateRepository internal constructor(
     private val route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC },
 ) : AppUpdateSource {
     constructor(sdk: Int = 21, route: () -> AppUpdateRoute = { AppUpdateRoute.AUTOMATIC }) : this(
-        OkHttpClient.Builder()
+        TlsCompat.apply(OkHttpClient.Builder())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.MINUTES)
