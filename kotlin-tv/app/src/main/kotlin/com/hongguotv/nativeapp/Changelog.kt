@@ -13,6 +13,13 @@ import android.widget.TextView
 internal object Changelog {
     // safe12: every entry carries its release date, shown in the popup and history.
     val entries: List<Triple<String, String, List<String>>> = listOf(
+        Triple("0.16.48-safe13", "2026-12-31", listOf(
+            "检查更新窗口增加网络不稳定提示；更新记录弹窗焦点直接落在「知道了」",
+            "播放不流畅时先自动切换为尝试兼容硬解，小字提醒；仍不流畅再提示降低分辨率",
+            "观看时预读缓存下一集，衔接更连续；缓存自动清理，空间不足时暂停缓存",
+            "左上角集数/季数去掉橘色外框、字号减小、浅灰显示；剧集信息里点按可直接播放该集；播放更多设置也可开关",
+            "随心看简化操作，右侧显示热度、收藏数、评论数；新增收藏与点赞（点赞保存在本机、随账号分区）",
+        )),
         Triple("0.16.47-safe12", "2026-12-30", listOf(
             "弹幕里的 emoji 显示为图标，不再显示汉字占位",
             "更新记录每版加上更新日期",
@@ -113,10 +120,15 @@ internal object Changelog {
             isVerticalScrollBarEnabled = false
             addView(content)
         }
-        AlertDialog.Builder(activity)
+        val dialog = AlertDialog.Builder(activity)
             .setTitle(title)
             .setView(scroll)
             .setPositiveButton("知道了", null)
-            .show()
+            .create()
+        dialog.show()
+        // safe13: focus lands directly on 知道了 so confirm works at once.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.post {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+        }
     }
 }

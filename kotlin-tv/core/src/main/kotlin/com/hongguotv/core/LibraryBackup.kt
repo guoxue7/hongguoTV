@@ -53,6 +53,7 @@ data class BackupData(
     val settings: BackupSettings,
     val later: List<Series> = emptyList(),
     val hidden: Set<String> = emptySet(),
+    val liked: Set<String> = emptySet(),
 )
 
 object LibraryBackup {
@@ -104,6 +105,7 @@ object LibraryBackup {
                 .put("createdAt", System.currentTimeMillis())
                 .put("later", JSONArray(data.later.map(::seriesJson)))
                 .put("hidden", JSONArray(data.hidden.toList()))
+                .put("liked", JSONArray(data.liked.toList()))
                 .put("favorites", JSONArray(data.favorites.map(::seriesJson)))
                 .put("history", JSONArray(data.history.map { it.json() }))
                 .put(
@@ -192,6 +194,9 @@ object LibraryBackup {
         val hidden = if (o.has("hidden")) o.getJSONArray("hidden") else JSONArray()
         require(hidden.length() <= 500)
         val hiddenIds = (0 until hidden.length()).map { id(hidden.getString(it)) }.toSet()
+        val liked = if (o.has("liked")) o.getJSONArray("liked") else JSONArray()
+        require(liked.length() <= 500)
+        val likedIds = (0 until liked.length()).map { id(liked.getString(it)) }.toSet()
         val favorites = o.rows("favorites", 500).map(::series)
         val history =
             o.rows("history", 200).map { row ->
@@ -248,6 +253,7 @@ object LibraryBackup {
                 if (settings.has("alwaysShowProgress")) settings.get("alwaysShowProgress").also { require(it is Boolean) } as Boolean else true),
             later,
             hiddenIds,
+            likedIds,
         )
     }
 
@@ -277,6 +283,7 @@ object LibraryBackup {
             if (restoreSettings) incoming.settings else local.settings,
             (local.later + incoming.later).distinctBy { it.id }.take(100),
             (local.hidden + incoming.hidden).take(500).toSet(),
+            (local.liked + incoming.liked).take(500).toSet(),
         )
     }
 }

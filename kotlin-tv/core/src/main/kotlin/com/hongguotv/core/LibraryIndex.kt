@@ -17,6 +17,7 @@ class LibraryIndex(data: BackupData, updates: Map<String, FavoriteUpdate> = empt
     private val progressById = historyRows.associateBy { it.series.id }.toMutableMap()
     private var watchedIds = data.watched.toSet()
     private var hiddenIds = data.hidden.take(500).toSet()
+    private var likedIds = data.liked.take(500).toSet()
     private var searchRows = data.searches.take(20)
     private var updateRows = updates.filterKeys { it in favoriteIds }
     private var updateCount = updateRows.values.count { it.added > 0 }
@@ -39,6 +40,17 @@ class LibraryIndex(data: BackupData, updates: Map<String, FavoriteUpdate> = empt
     fun watched() = watchedIds
 
     fun hidden() = hiddenIds
+
+    fun liked(id: String) = id in likedIds
+
+    fun liked() = likedIds
+
+    /** safe13: local like toggle (no verified official like endpoint). */
+    fun toggleLiked(id: String): Boolean {
+        val added = id !in likedIds
+        likedIds = (if (added) likedIds + id else likedIds - id).toList().takeLast(500).toSet()
+        return added
+    }
 
     fun searches() = searchRows
 
@@ -139,6 +151,7 @@ class LibraryIndex(data: BackupData, updates: Map<String, FavoriteUpdate> = empt
             settings,
             laterRows,
             hiddenIds,
+            likedIds,
         )
 }
 
@@ -203,6 +216,7 @@ object LibraryDisk {
                 settings,
                 series("later"),
                 ids("hidden"),
+                ids("liked"),
             ),
             updates,
         )

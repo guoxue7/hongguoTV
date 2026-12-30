@@ -271,6 +271,7 @@ internal fun openStream(
     speculative: Boolean = false,
     allowQualityFallback: Boolean = true,
     preferFullHd: Boolean = false,
+    cacheFileFor: ((Int) -> java.io.File?)? = null,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
     val traceStartup = !speculative && Log.isLoggable("HGPlayback", Log.DEBUG)
@@ -289,6 +290,8 @@ internal fun openStream(
         var mislabeledFullHd = 0
         for (rendition in candidates) {
             val video = RemoteVideo(http, rendition.toStreamInfo())
+            // safe13: attach the next-episode prefetch cache when quality matches.
+            cacheFileFor?.invoke(rendition.quality)?.let { video.attachDiskCache(it) }
             val startedAt = if (traceStartup) SystemClock.elapsedRealtime() else 0L
             try {
                 video.prepare(initialBytes)

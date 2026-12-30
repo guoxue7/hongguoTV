@@ -36,6 +36,8 @@ internal class HomeFeedScreen(
     private val saveProgress: (WatchProgress, Int, Boolean) -> Unit = { _, _, _ -> },
     private val decoderMode: (String) -> VideoDecoderMode = { VideoDecoderMode.AUTOMATIC },
     private val autoQualityDowngrade: Boolean = true,
+    private val like: (Series, View) -> Unit = { _, _ -> },
+    private val likeLabel: (String) -> String = { "♡ 点赞" },
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
@@ -127,6 +129,13 @@ internal class HomeFeedScreen(
     private val title = label("发现下一部好剧", 25f)
     private val meta = label("随心看", 13f, TvVisual.accent)
     private val intro = label("左右换剧，当前作品自动连播。", 15f, TvStyle.muted)
+    // safe13: right-panel counters — 热度 / ☆收藏数 / 💬评论数 / ♥点赞状态.
+    private val statsHeat = label("", 14f, TvVisual.accent)
+    private val statsRow = label("", 14f, TvStyle.muted)
+    private val statsCache = linkedMapOf<String, Pair<SeriesStats?, Long?>>()
+    private var statsProbe: Runnable? = null
+    private var statsScope: RequestScope? = null
+    private var statsJob: java.util.concurrent.Future<*>? = null
     private val status = label("正在准备热门作品…", 15f)
     private val tag = label("热门发现", 12f, TvVisual.accent)
     private val info = LinearLayout(activity).apply { orientation = VERTICAL; gravity = Gravity.CENTER_VERTICAL }
@@ -134,6 +143,7 @@ internal class HomeFeedScreen(
     private val buttons = mutableListOf<TextView>()
     private val watchButton: TextView
     private lateinit var favoriteButton: TextView
+    private lateinit var likeButton: TextView
     private val recommendButton: TextView
     private val comicButton: TextView
     private val realButton: TextView
@@ -256,6 +266,11 @@ internal class HomeFeedScreen(
         intro.textSize = 14f
         intro.ellipsize = TextUtils.TruncateAt.END
         info.addView(intro)
+        statsHeat.setPadding(0, dp(8), 0, dp(2))
+        statsHeat.maxLines = 1
+        info.addView(statsHeat)
+        statsRow.maxLines = 2
+        info.addView(statsRow)
         info.setPadding(dp(12), dp(10), dp(12), dp(10))
         info.setBackgroundColor(TvStyle.surface)
         info.addView(status)
@@ -267,14 +282,20 @@ internal class HomeFeedScreen(
         addView(carousel, lp(-1, 0).apply { weight = 1f })
         watchButton =
             button("播放全集") { openCurrent() }
+        // safe13: favorite/like toggle in place without pausing playback.
         favoriteButton =
-            button("账户收藏") {
+            button("☆ 收藏") {
                 state.current?.let {
-                    state.userPaused = true
-                    playback.pause()
-                    remember(force = true)
-                    paintActions()
                     favorite(it, favoriteButton)
+                    paintActions()
+                }
+            }
+        likeButton =
+            button("♡ 点赞") {
+                state.current?.let {
+                    like(it, likeButton)
+                    paintActions()
+                    paintStats()
                 }
             }
         relatedButton = button("相关剧集 / 预约") {
@@ -286,7 +307,7 @@ internal class HomeFeedScreen(
                 related(it, relatedButton)
             }
         }
-        buttons += listOf(watchButton, favoriteButton, relatedButton)
+        buttons += listOf(watchButton, favoriteButton, likeButton, relatedButton)
         buttons.forEachIndexed { index, b ->
             actions.addView(
                 b,
@@ -305,7 +326,7 @@ internal class HomeFeedScreen(
         positionLabel.gravity = Gravity.CENTER
         positionLabel.setPadding(0, 0, 0, 0)
         addView(positionLabel, lp(-1, dp(24)))
-        addView(label("← →  换剧     OK  暂停 / 继续     ↓  操作     ↑  分类", 12f, TvStyle.muted).apply {
+        addView(label("← → 换剧 · OK 暂停/继续 · ↓ 全集/收藏/点赞 · ↑ 分类", 12f, TvStyle.muted).apply {
             gravity = Gravity.CENTER
         }, lp(-1, dp(24)))
         stage.nextFocusLeftId = stage.id
@@ -537,6 +558,8 @@ internal class HomeFeedScreen(
         stage.contentDescription = "左右换剧，下键进入操作，确定$primaryAction"
         watchButton.isEnabled = state.current != null
         favoriteButton.isEnabled = state.current != null
+        likeButton.isEnabled = state.current != null
+        likeButton.text = state.current?.let { likeLabel(it.id) } ?: "♡ 点赞"
         val relatedCount = state.current?.id?.let { relatedCounts[it] }
         relatedButton.isEnabled = state.current != null && relatedCount?.first != 0
         relatedButton.text = when {
@@ -546,7 +569,7 @@ internal class HomeFeedScreen(
             else -> "相关剧集 ${relatedCount.first} 部"
         }
         if (!relatedButton.isEnabled && relatedButton.hasFocus()) watchButton.requestFocus()
-        favoriteButton.text = state.current?.let { favoriteLabel(it.id) } ?: "账户收藏"
+        favoriteButton.text = state.current?.let { favoriteLabel(it.id) } ?: "☆ 收藏"
         recommendButton.isSelected = state.recommendation
         comicButton.isSelected = !state.recommendation && state.category == DramaCategory.COMIC
         realButton.isSelected = !state.recommendation && state.category == DramaCategory.REAL
@@ -558,11 +581,66 @@ internal class HomeFeedScreen(
         stage.keepScreenOn = active && clip != null && !state.userPaused && !state.ended && !failed
     }
 
+    /** safe13: lazy real counters for the right info panel. */
+    private fun probeStats(series: Series?) {
+        statsProbe?.let(main::removeCallbacks)
+        statsScope?.cancel()
+        statsJob?.cancel(true)
+        paintStats()
+        if (series == null || statsCache.containsKey(series.id)) return
+        statsProbe = Runnable {
+            if (closed || !active || state.current?.id != series.id) return@Runnable
+            val requestScope = RequestScope()
+            statsScope = requestScope
+            statsJob = worker.submit {
+                val stats = runCatching {
+                    requestScope.run { backend.stats(series) }
+                }.getOrNull()
+                val comments = runCatching {
+                    requestScope.run { backend.commentCount(series) }
+                }.getOrNull()
+                main.post {
+                    if (!closed && active && statsScope === requestScope) {
+                        statsCache[series.id] = stats to comments
+                        while (statsCache.size > 12) statsCache.remove(statsCache.keys.first())
+                        if (state.current?.id == series.id) paintStats()
+                    }
+                }
+            }
+        }.also { main.postDelayed(it, 1200) }
+    }
+
+    private fun paintStats() {
+        val series = state.current
+        if (series == null) {
+            statsHeat.text = ""
+            statsRow.text = ""
+            return
+        }
+        val cached = statsCache[series.id]
+        val stats = cached?.first
+        val comments = cached?.second
+        statsHeat.text = when {
+            stats != null && stats.heat > 0 -> "🔥 热度 ${SeriesStats.formatCount(stats.heat)}"
+            cached == null -> "🔥 热度 …"
+            else -> ""
+        }
+        val parts = mutableListOf<String>()
+        if (stats != null && stats.collectCount > 0)
+            parts += "☆ 收藏 ${SeriesStats.formatCount(stats.collectCount)}"
+        if (comments != null)
+            parts += "💬 评论 ${SeriesStats.formatCount(comments)}"
+        // No official like-count field exists; show the like state, not a number.
+        parts += likeLabel(series.id)
+        statsRow.text = parts.joinToString("   ")
+    }
+
     private fun describe() {
         val series = state.current
         if (describedId != series?.id) {
             describedId = series?.id
             probeRelated(series)
+            probeStats(series)
             poster.setImageDrawable(null)
             poster.visibility = View.VISIBLE
             series?.cover?.takeIf(String::isNotBlank)?.let { loadCover(poster, it) }
@@ -1206,6 +1284,9 @@ internal class HomeFeedScreen(
         relatedProbe?.let(main::removeCallbacks)
         relatedScope?.cancel()
         relatedJob?.cancel(true)
+        statsProbe?.let(main::removeCallbacks)
+        statsScope?.cancel()
+        statsJob?.cancel(true)
         clearCurrent()
         clearCache()
         active = false

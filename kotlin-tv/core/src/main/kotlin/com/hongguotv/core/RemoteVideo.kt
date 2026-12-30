@@ -31,17 +31,19 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
         private val size: Long,
         private val prepared: MediaCrypto.Prepared,
         private val prefix: ByteArray,
+        private val cacheFile: java.io.File? = null,
     ) {
         fun open(http: OkHttpClient): RemoteVideo = RemoteVideo(http, info).also { next ->
             next.total = size
             next.prefix = prefix
             next.prepared = prepared
+            cacheFile?.let { next.attachDiskCache(it) }
         }
     }
 
     fun preparedSource(): PreparedSource? = synchronized(calls) {
         if (closed || !::prepared.isInitialized) null
-        else PreparedSource(info, total, prepared, prefix)
+        else PreparedSource(info, total, prepared, prefix, cacheFile)
     }
 
     var total: Long = 0
@@ -49,6 +51,96 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
 
     @Volatile private lateinit var prepared: MediaCrypto.Prepared
     @Volatile private var prefix = byteArrayOf()
+
+    // safe13: optional on-disk prefix cache of the raw (still encrypted) media.
+    // File layout: 8-byte big-endian total size, then raw bytes from offset 0.
+    @Volatile private var cacheFile: java.io.File? = null
+    @Volatile private var cacheBytes: Long = 0
+    @Volatile private var cacheTotal: Long = 0
+
+    /** Attach a prefetch cache file; returns false when it is missing/invalid. */
+    fun attachDiskCache(file: java.io.File): Boolean {
+        return try {
+            if (!file.isFile || file.length() <= 8) return false
+            val header = ByteArray(8)
+            java.io.RandomAccessFile(file, "r").use { it.readFully(header) }
+            var declared = 0L
+            for (b in header) declared = (declared shl 8) or (b.toLong() and 0xff)
+            if (declared <= 0 || file.length() - 8 > declared) return false
+            cacheFile = file
+            cacheTotal = declared
+            cacheBytes = file.length() - 8
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Raw cached bytes fully covering [start, end], or null. */
+    private fun diskRange(start: Long, end: Long): ByteArray? {
+        val file = cacheFile ?: return null
+        if (start < 0 || end >= cacheBytes || end - start >= 8 * 1024 * 1024) return null
+        if (total > 0 && cacheTotal != total) return null
+        return try {
+            val bytes = ByteArray((end - start + 1).toInt())
+            java.io.RandomAccessFile(file, "r").use {
+                it.seek(8 + start)
+                it.readFully(bytes)
+            }
+            bytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Download raw media from offset 0 into [file] (prefetch cache), bounded by
+     * [maxBytes]. [keepGoing] is polled between chunks; returning false stops
+     * early and keeps the partial prefix, which is still usable. Returns the
+     * number of raw bytes written. Caller must have prepared() first.
+     */
+    fun downloadRawTo(file: java.io.File, maxBytes: Long, keepGoing: () -> Boolean): Long {
+        check(::prepared.isInitialized)
+        val target = minOf(total, maxBytes)
+        if (target <= 0) return 0
+        file.parentFile?.mkdirs()
+        val temp = java.io.File(file.parentFile, file.name + ".part")
+        var written = 0L
+        java.io.BufferedOutputStream(java.io.FileOutputStream(temp)).use { out ->
+            var declared = total
+            val header = ByteArray(8)
+            for (i in 7 downTo 0) {
+                header[i] = (declared and 0xff).toByte()
+                declared = declared shr 8
+            }
+            out.write(header)
+            val cached = prefix
+            val first = minOf(target, cached.size.toLong())
+            if (first > 0) {
+                out.write(cached, 0, first.toInt())
+                written = first
+            }
+            while (written < target) {
+                if (closed || !keepGoing()) break
+                val end = minOf(target - 1, written + 1024 * 1024 - 1)
+                val chunk = withCdnFallback { url -> range(url, written, end).bytes }
+                if (chunk.isEmpty()) break
+                out.write(chunk)
+                written += chunk.size
+            }
+            out.flush()
+        }
+        if (written <= 0) {
+            temp.delete()
+            return 0
+        }
+        if (file.exists()) file.delete()
+        if (!temp.renameTo(file)) {
+            temp.copyTo(file, overwrite = true)
+            temp.delete()
+        }
+        return written
+    }
 
     private class RangeHttpFailure(code: Int, val retryable: Boolean) :
         IOException("视频服务器不支持分段读取（HTTP $code）")
@@ -91,6 +183,11 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
     }
 
     private fun range(url: String, start: Long, end: Long, expectedTotal: Long = total): Range {
+        // safe13: serve fully-cached ranges from the prefetch file. Only for
+        // the primary URL, so backup-index verification still hits the network.
+        if (url == info.url && (expectedTotal == 0L || expectedTotal == cacheTotal)) {
+            diskRange(start, end)?.let { return Range(it, cacheTotal) }
+        }
         val call = newCall(url, start, end)
         try {
             return RequestScope.execute(call) { response ->
@@ -181,6 +278,29 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
         check(::prepared.isInitialized)
         require(start in 0 until total && length in 1..1024 * 1024)
         val end = minOf(total - 1, start + length - 1)
+        // safe13: fully-cached range reads from disk, decrypting per chunk.
+        diskRange(start, end)?.let { raw ->
+            return object : InputStream() {
+                private var position = start
+                private var offset = 0
+                override fun read(): Int {
+                    val single = ByteArray(1)
+                    return if (read(single, 0, 1) < 0) -1 else single[0].toInt() and 255
+                }
+                override fun read(target: ByteArray, targetOffset: Int, count: Int): Int {
+                    require(targetOffset >= 0 && count >= 0 && targetOffset <= target.size - count)
+                    if (count == 0) return 0
+                    if (closed) throw IOException("播放请求已取消")
+                    if (offset >= raw.size) return -1
+                    val n = minOf(count, raw.size - offset)
+                    MediaCrypto.decrypt(raw.copyOfRange(offset, offset + n), position, info.key, prepared)
+                        .copyInto(target, targetOffset)
+                    offset += n
+                    position += n
+                    return n
+                }
+            }
+        }
         val initial = withCdnFallback { url -> openRange(url, start, end) }
         return object : InputStream() {
             private var range = initial
@@ -289,17 +409,43 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
     fun prepare(initialBytes: Int = 256 * 1024): RemoteVideo {
         require(initialBytes in 16 * 1024..256 * 1024)
         if (::prepared.isInitialized) return this
-        val (first, header) = withCdnFallback { url ->
+        // safe13: read the index from the network even with a disk cache, so
+        // the cache head can be verified against fresh bytes below.
+        val heldCache = cacheFile
+        val heldBytes = cacheBytes
+        val heldTotal = cacheTotal
+        cacheFile = null
+        cacheBytes = 0
+        cacheTotal = 0
+        val (first, header) = try {
+            withCdnFallback { url ->
             if (info.backupUrl == null) readIndex(url, initialBytes)
             else RequestScope.withDeadline(System.nanoTime() + TimeUnit.SECONDS.toNanos(4)) {
                 readIndex(url, initialBytes)
             }
+            }
+        } finally {
+            cacheFile = heldCache
+            cacheBytes = heldBytes
+            cacheTotal = heldTotal
         }
         val layout = MediaCrypto.prepare(header, info.key)
         if (layout.samples.any { it.end > first.total }) throw IOException("视频样本超出资源大小")
         total = first.total
         prefix = if (header.size > first.bytes.size) header else first.bytes
         prepared = layout
+        // safe13: a cache written under a rotated media key would decrypt to
+        // garbage; verify its head against the freshly read prefix.
+        if (cacheFile != null) {
+            val head = diskRange(0, minOf(prefix.size, 4096).toLong() - 1)
+            if (cacheTotal != total || head == null ||
+                head.indices.any { head[it] != prefix[it] }
+            ) {
+                cacheFile = null
+                cacheBytes = 0
+                cacheTotal = 0
+            }
+        }
         return this
     }
 
@@ -318,7 +464,8 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
 
     /** Bytes already held locally; a player can consume these before another network range. */
     fun cachedBytes(start: Long): Int =
-        (prefix.size.toLong() - start).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+        (maxOf(prefix.size.toLong(), if (cacheTotal == total) cacheBytes else 0L) - start)
+            .coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
 
     fun read(start: Long, length: Int): ByteArray {
         require(length in 1..1024 * 1024 && start >= 0)
@@ -329,10 +476,10 @@ class RemoteVideo(private val http: OkHttpClient, info: StreamInfo) : Closeable 
         val available = (minOf(end, cached.size.toLong()) - start).coerceAtLeast(0).toInt()
         val first =
             if (available > 0) cached.copyOfRange(start.toInt(), start.toInt() + available)
-            else byteArrayOf()
+            else diskRange(start, end - 1) ?: byteArrayOf()
         val raw =
-            if (start + available < end)
-                first + withCdnFallback { url -> range(url, start + available, end - 1).bytes }
+            if (start + first.size < end)
+                first + withCdnFallback { url -> range(url, start + first.size, end - 1).bytes }
             else first
         return MediaCrypto.decrypt(raw, start, info.key, prepared)
     }

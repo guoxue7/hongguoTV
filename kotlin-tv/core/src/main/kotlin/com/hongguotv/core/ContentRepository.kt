@@ -762,6 +762,32 @@ constructor(
 
     fun producer(id: String): Producer? = producerMetadata(listOf(id))[id]?.producer
 
+    private val statsCache = linkedMapOf<String, SeriesStats>()
+
+    /** safe13: 热度/收藏数 for the feed info panel; official multi-detail only. */
+    fun seriesStats(id: String): SeriesStats? {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        synchronized(statsCache) { statsCache[id]?.let { return it } }
+        val signed = signer.sign(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/multi-detail/v1/",
+            VendorConstants.device + mapOf("book_id" to id, "book_type" to "2"),
+        )
+        val body = text(signed.url, signed)
+        if (body.isBlank()) return null
+        val rows = JSONObject(body).optJSONArray("data") ?: return null
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("book_id") != id && rows.length() > 1) continue
+            val stats = SeriesStats.parse(row)
+            synchronized(statsCache) {
+                statsCache[id] = stats
+                while (statsCache.size > 60) statsCache.remove(statsCache.keys.first())
+            }
+            return stats
+        }
+        return null
+    }
+
     /** Known related works are useful even when the upstream search service is unavailable. */
     fun relatedProducerWorks(producer: Producer, current: Series): List<Series> {
         val candidates = listOf(current) + related(current.id).filterNot { it.upcoming }.map { it.series }

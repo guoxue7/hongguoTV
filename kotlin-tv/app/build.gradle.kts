@@ -29,7 +29,7 @@ android {
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
         versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 10110
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.47-safe12"
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.48-safe13"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {

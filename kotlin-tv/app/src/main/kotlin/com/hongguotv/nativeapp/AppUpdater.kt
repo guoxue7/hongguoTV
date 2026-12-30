@@ -204,7 +204,7 @@ class AppUpdater(
         )
         body.addView(
             TextView(activity).apply {
-                text = "自动检查只连 GitHub 官方；发现新版会先弹窗，点「下载并安装」后一次完成下载与安装，收藏与观看记录保留。"
+                text = "自动检查只连 GitHub 官方；发现新版会先弹窗，点「下载并安装」后一次完成下载与安装，收藏与观看记录保留。\n网络连接可能不稳定，如果检查更新失败可以过一会再试。"
                 textSize = 13f
                 setTextColor(TvStyle.muted)
                 setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())

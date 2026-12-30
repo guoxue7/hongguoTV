@@ -49,6 +49,12 @@ internal interface FeedBackend : Closeable {
 
     fun related(series: Series): List<RelatedWork>? = null
 
+    /** safe13: 热度/收藏数 from official multi-detail. */
+    fun stats(series: Series): SeriesStats? = null
+
+    /** safe13: first-episode comment total from the official comment API. */
+    fun commentCount(series: Series): Long? = null
+
     fun detail(series: Series): Detail
 
     fun prepare(detail: Detail): TrialClip
@@ -109,6 +115,14 @@ internal class PublicFeedBackend(
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val repository = ContentRepository(http, playbackSession = playbackSession)
     override fun related(series: Series) = RelatedWorks.ordered(series, repository.related(series.id))
+
+    override fun stats(series: Series): SeriesStats? = repository.seriesStats(series.id)
+
+    override fun commentCount(series: Series): Long? {
+        val episode = detail(series).episodes.firstOrNull() ?: return null
+        return AppCommentPages().read(series.id, episode, "").optLong("total", -1)
+            .takeIf { it >= 0 }
+    }
 
     private val recommendationAccount = account
     private val cacheIdentity =

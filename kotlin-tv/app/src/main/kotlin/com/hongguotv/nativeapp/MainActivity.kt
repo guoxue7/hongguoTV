@@ -483,7 +483,11 @@ class MainActivity : Activity() {
     private val playbackSafety by lazy { PlaybackSafetyPolicy.from(this) { library.autoQualityDowngrade } }
     private val decoderRecovery = PlaybackDecoderRecovery()
     private val qualityRecovery = PlaybackQualityRecovery { library.autoQualityDowngrade }
-    private fun decoderMode(id: String?) = decoderRecovery.mode(id, library.videoDecoderMode)
+    // safe13: session-only decoder override after stutter (compatible HW first).
+    private var sessionDecoderOverride: VideoDecoderMode? = null
+    private var decoderSwitchTried = false
+    private fun decoderMode(id: String?) =
+        sessionDecoderOverride ?: decoderRecovery.mode(id, library.videoDecoderMode)
     private fun requestedPlaybackQuality(id: String?) =
         playbackSafety.maxQuality(library.maxQuality, decoderMode(id) == VideoDecoderMode.SOFTWARE_ONLY)
     private fun playbackMaxQuality(id: String? = null) = qualityRecovery.maximum(id, requestedPlaybackQuality(id))
@@ -554,6 +558,13 @@ class MainActivity : Activity() {
     private var bufferingSince = 0L
     private var wasBuffering = false
     private var playerSessionStartedAt = 0L
+    // safe13: next-episode disk prefetch + small stutter notice.
+    private val diskPrefetchWorker = Executors.newSingleThreadExecutor()
+    @Volatile private var diskPrefetchGeneration = 0
+    private var diskPrefetchTarget: String? = null
+    private var diskPrefetchDoneFor: String? = null
+    private var stutterNotice: TextView? = null
+    private val hideStutterNotice = Runnable { stutterNotice?.visibility = View.GONE }
     private val wifiHintCheck = Runnable { maybeShowNetworkHint(wifiBandReason()) }
     private val stallGuard = PlaybackStallGuard()
     private var lastPlaybackDiagnosticAt = 0L
@@ -566,6 +577,7 @@ class MainActivity : Activity() {
                     updateClock()
                     if (hud.visibility == View.VISIBLE || library.alwaysShowProgress) updatePlaybackText()
                     maybePrefetch()
+                    maybeDiskPrefetch()
                     maybePrepareSeason()
                     maybePrepareSeries()
                     updateSeasonBanner()
@@ -712,6 +724,8 @@ class MainActivity : Activity() {
             restoreInterfaceScaleFocus = true
         }
         TvStyle.load(this)
+        // safe13: startup sweep — historical prefetch cache never survives.
+        EpisodePrefetchCache.clearAll(this)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
         )
@@ -1269,8 +1283,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
                             Toast.makeText(this, if (library.favorite(series.id)) "已加入本机收藏" else "已取消本机收藏", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    { id -> if (cloudAccount.signedIn) cloudAccount.favoriteActionLabel(id)
-                        else if (library.favorite(id)) "已收藏 · 本机" else "加入本机收藏" },
+                    { id -> when {
+                        cloudAccount.signedIn && cloudAccount.accountFavorite(id) -> "★ 已收藏"
+                        cloudAccount.signedIn -> "☆ 收藏"
+                        library.favorite(id) -> "★ 已收藏"
+                        else -> "☆ 收藏"
+                    } },
                     PublicFeedBackend(
                         playbackMaxQuality(),
                         account = cloudAccount.recommendationCredentials(),
@@ -1288,6 +1306,18 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     backgroundBusy = { gradualPreloader?.busy == true },
                     loadCover = ::loadCover,
                     related = ::showHomeRelated,
+                    like = { series, _ ->
+                        val liked = library.toggleLiked(series.id)
+                        Toast.makeText(
+                            this,
+                            if (liked) "已点赞 ♥" else "已取消点赞",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        homeFeed?.refreshAccountLabel()
+                    },
+                    likeLabel = { id ->
+                        if (library.liked(id)) "♥ 已点赞" else "♡ 点赞"
+                    },
                     autoNext = library.autoNext,
                     restoreProgress = library::progress,
                     saveProgress = { progress, count, force ->
@@ -2384,6 +2414,14 @@ settingsAccountStatus?.text = accountSettingsLabel()
         if (cloudAccount.signedIn) cloudAccount.favoriteActionLabel(id)
         else if (library.favorite(id)) "取消本机收藏" else "加入本机收藏"
 
+    /** safe13: star state for player 更多设置 / series info. */
+    private fun favoriteStateLabel(id: String?): String = when {
+        id == null -> "☆"
+        cloudAccount.signedIn && cloudAccount.accountFavorite(id) -> "★ 已收藏"
+        !cloudAccount.signedIn && library.favorite(id) -> "★ 已收藏（本机）"
+        else -> "☆ 未收藏"
+    }
+
     private fun accountFavoriteAction(series: Series, anchor: View?) {
         if (!cloudAccount.signedIn) {
             cloudAccount.show()
@@ -3144,6 +3182,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
             bufferingSince = 0L
             wasBuffering = false
             badgeEpisodeId = null
+            sessionDecoderOverride = null
+            decoderSwitchTried = false
+            diskPrefetchDoneFor = null
             playerSessionStartedAt = android.os.SystemClock.elapsedRealtime()
         }
         val keepOverlayHidden = screen == "player" && !panel && hud.visibility != View.VISIBLE
@@ -3424,6 +3465,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
                             metadataAhead = data.episodes.drop(selectedIndex + 1).take(2),
                             allowQualityFallback = library.autoQualityDowngrade,
                             preferFullHd = true,
+                            cacheFileFor = { q ->
+                                EpisodePrefetchCache.fileFor(this, requestedId, q)
+                            },
                         ) {
                             qualityRecovery.accepts(requestedId, it) &&
                                 acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
@@ -3660,7 +3704,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
         )
             return
         val id = data.episodes[episodeIndex + 1]
-        if (decoderMode(data.episodes[episodeIndex]) != library.videoDecoderMode) return
+        if (decoderMode(data.episodes[episodeIndex]) != decoderMode(id)) return
         val metadataAhead = data.episodes.drop(episodeIndex + 2).take(2)
         val quality = playbackMaxQuality(id)
         val failureScope = decoderScope(id)
@@ -3736,6 +3780,109 @@ settingsAccountStatus?.text = accountSettingsLabel()
             }
     }
 
+    // ---- safe13: next-episode disk prefetch cache ----
+
+    private fun cancelDiskPrefetch(clearFiles: Boolean) {
+        diskPrefetchGeneration++
+        diskPrefetchTarget = null
+        if (clearFiles) EpisodePrefetchCache.clearAll(this)
+    }
+
+    /**
+     * While watching, cache the next episode's media prefix on disk so the
+     * transition starts instantly. Bounded to one episode / 128MB, skipped on
+     * metered or 2.4G networks and when free space is low; pauses while the
+     * current episode buffers. Cleanup sweeps run at startup, every episode
+     * start, leaving the player, and app exit.
+     */
+    private fun maybeDiskPrefetch() {
+        val p = player ?: return
+        val data = detail ?: return
+        if (!foreground || screen != "player" || !p.isPlaying || waitingForFirstFrame ||
+            !library.autoNext || playError || sleepStopped ||
+            sleepTimer.episodesLeft == 1 || episodeIndex >= data.episodes.lastIndex
+        ) return
+        val target = data.episodes[episodeIndex + 1]
+        if (diskPrefetchTarget == target || diskPrefetchDoneFor == target) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (readySince == 0L || now - readySince < 8_000) return
+        if (p.playbackState == Player.STATE_BUFFERING) return
+        if (p.bufferedPosition - p.currentPosition < 8_000) return
+        if (connectivity.isActiveNetworkMetered || !networkAvailable()) return
+        if (wifiBandReason() != null) return
+        if (!EpisodePrefetchCache.hasRoom(this)) return
+        val quality = playbackMaxQuality(target)
+        val failureScope = decoderScope(target)
+        val selectedDecoderMode = decoderMode(target)
+        val generation = ++diskPrefetchGeneration
+        diskPrefetchTarget = target
+        diskPrefetchWorker.submit {
+            val http = newPrefetchTransport()
+            try {
+                val opened = openStream(
+                    http,
+                    repository,
+                    target,
+                    quality,
+                    { !library.autoQualityDowngrade || playbackSafety.accepts(it) && CodecCapabilities.supports(it, failureScope) },
+                    recentPlaybackSources,
+                    initialBytes = 32 * 1024,
+                    speculative = true,
+                    allowQualityFallback = library.autoQualityDowngrade,
+                    preferFullHd = true,
+                ) {
+                    qualityRecovery.accepts(target, it) &&
+                        acceptsPlaybackTrack(it, playbackSafety, selectedDecoderMode, failureScope, library.autoQualityDowngrade)
+                } ?: return@submit
+                try {
+                    val renditionQuality = opened.rendition?.quality ?: quality
+                    val file = EpisodePrefetchCache.fileFor(this, target, renditionQuality)
+                    val written = opened.video.downloadRawTo(
+                        file,
+                        EpisodePrefetchCache.MAX_BYTES,
+                    ) {
+                        // Pause (not abort) while current playback buffers/pauses.
+                        var waited = 0
+                        while (generation == diskPrefetchGeneration && screen == "player" &&
+                            detail?.episodes?.getOrNull(episodeIndex + 1) == target &&
+                            (player?.isPlaying != true ||
+                                player?.playbackState == Player.STATE_BUFFERING) &&
+                            waited < 120_000
+                        ) {
+                            Thread.sleep(500)
+                            waited += 500
+                        }
+                        Thread.sleep(50)
+                        generation == diskPrefetchGeneration && screen == "player" &&
+                            detail?.episodes?.getOrNull(episodeIndex + 1) == target &&
+                            EpisodePrefetchCache.hasRoom(this)
+                    }
+                    if (written > 0) {
+                        android.util.Log.i(
+                            "HongguoTV",
+                            "Next episode disk cache ready bytes=$written quality=$renditionQuality",
+                        )
+                        main.post {
+                            if (generation == diskPrefetchGeneration) diskPrefetchDoneFor = target
+                        }
+                    }
+                } finally {
+                    opened.close()
+                }
+            } catch (problem: Exception) {
+                android.util.Log.i(
+                    "HongguoTV",
+                    "Next episode disk cache unavailable: ${problem.javaClass.simpleName}",
+                )
+            } finally {
+                closeTransport(http)
+                main.post {
+                    if (generation == diskPrefetchGeneration) diskPrefetchTarget = null
+                }
+            }
+        }
+    }
+
     private fun newPrefetchTransport(): okhttp3.OkHttpClient =
         repository.http
             .newBuilder()
@@ -3772,6 +3919,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
         )
             return
         val prepared = preparedNext.take(key) ?: return
+        // safe13: queued next episode reads its disk cache when present.
+        prepared.rendition?.quality?.let { q ->
+            prepared.video.attachDiskCache(
+                EpisodePrefetchCache.fileFor(this, data.episodes[next], q),
+            )
+        }
         queuedNext = prepared
         queuedHttp = prefetchHttp
         prefetchHttp = null
@@ -5244,6 +5397,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
             "自动降低清晰度 ${if (library.autoQualityDowngrade) "开启" else "关闭"}",
             "播放方向 ${if (library.portraitPlayback) "竖屏" else "横屏"}",
             "显示网速 ${if (library.showNetworkSpeed) "开启" else "关闭"}",
+            "集数/季数显示 ${if (library.showEpisodeBadge) "开启" else "关闭"}",
+            "收藏 ${favoriteStateLabel(detail?.series?.id)}",
+            "点赞 ${if (detail?.series?.id?.let { library.liked(it) } == true) "已点赞 ♥" else "未点赞 ♡"}",
         ), anchor, { choice ->
             main.post {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
@@ -5264,6 +5420,29 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     12 -> {
                         library.showNetworkSpeed = !library.showNetworkSpeed
                         updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
+                        showPlaybackSettings(anchor)
+                    }
+                    13 -> {
+                        library.showEpisodeBadge = !library.showEpisodeBadge
+                        if (!library.showEpisodeBadge) episodeBadge?.visibility = View.GONE
+                        showPlaybackSettings(anchor)
+                    }
+                    14 -> detail?.series?.let { series ->
+                        if (cloudAccount.signedIn) accountFavoriteAction(series, anchor)
+                        else Toast.makeText(
+                            this,
+                            if (library.toggle(series)) "已加入本机收藏" else "已取消本机收藏",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        showPlaybackSettings(anchor)
+                    }
+                    15 -> detail?.series?.let { series ->
+                        val liked = library.toggleLiked(series.id)
+                        Toast.makeText(
+                            this,
+                            if (liked) "已点赞 ♥" else "已取消点赞",
+                            Toast.LENGTH_SHORT,
+                        ).show()
                         showPlaybackSettings(anchor)
                     }
                     9 -> {
@@ -5334,11 +5513,11 @@ settingsAccountStatus?.text = accountSettingsLabel()
 
     private fun ensureEpisodeBadge() {
         if (episodeBadge?.parent === root) return
-        episodeBadge = text("", 20f, Color.WHITE).apply {
+        // safe13: subtler badge — no orange border, smaller, light gray.
+        episodeBadge = text("", 16f, Color.argb(235, 205, 205, 205)).apply {
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            // Pill with accent border: visually distinct from scrolling danmaku.
-            background = rounded(Color.argb(200, 11, 15, 21), accent)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = rounded(Color.argb(140, 11, 15, 21), Color.TRANSPARENT)
             isFocusable = false
             visibility = View.GONE
         }
@@ -5363,6 +5542,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
         val id = data.episodes.getOrNull(episodeIndex) ?: return
         val isNewEpisode = id != badgeEpisodeId
         badgeEpisodeId = id
+        // safe13: periodic sweep — finished episode's cache is deleted,
+        // only current + next episode files may remain.
+        EpisodePrefetchCache.sweepKeeping(
+            this,
+            setOfNotNull(id, data.episodes.getOrNull(episodeIndex + 1)),
+        )
         refreshSeasonTotals(data.series)
         if (isNewEpisode && library.showEpisodeBadge) {
             ensureEpisodeBadge()
@@ -5425,8 +5610,59 @@ settingsAccountStatus?.text = accountSettingsLabel()
         wasBuffering = buffering
         if (!settled || !requestedAutoplay) return
         val longStall = buffering && bufferingSince > 0 && now - bufferingSince > 6000
-        if (bufferingEpisodes >= 3 || longStall)
-            maybeShowNetworkHint("网络不稳定，播放多次缓冲")
+        if (bufferingEpisodes >= 3 || longStall) {
+            // safe13 order: compatible hardware decode first (small notice),
+            // only if it still stutters afterwards show the resolution popup.
+            if (!switchDecoderForStutter())
+                maybeShowNetworkHint("网络不稳定，播放多次缓冲")
+        }
+    }
+
+    /**
+     * safe13: first stutter response — switch this viewing session to
+     * 尝试兼容硬解 without overwriting the saved decoder preference.
+     * Returns true when a switch happened (popup deferred); false when
+     * already compatible/tried, so the caller shows the resolution popup.
+     */
+    private fun switchDecoderForStutter(): Boolean {
+        if (decoderSwitchTried || screen != "player" || !foreground || isDestroyed ||
+            playError || panel || playerModalOpen() || episodePanel != null
+        ) return false
+        val id = detail?.episodes?.getOrNull(episodeIndex) ?: return false
+        if (decoderMode(id) == VideoDecoderMode.COMPATIBLE_HARDWARE) return false
+        decoderSwitchTried = true
+        sessionDecoderOverride = VideoDecoderMode.COMPATIBLE_HARDWARE
+        bufferingEpisodes = 0
+        bufferingSince = 0L
+        wasBuffering = false
+        playerSessionStartedAt = android.os.SystemClock.elapsedRealtime()
+        showStutterNotice("播放不流畅，已切换为兼容硬解")
+        playEpisode(episodeIndex, currentPosition(), requestedAutoplay, recreateView = true)
+        return true
+    }
+
+    /** safe13: brief small-text overlay, non-modal. */
+    private fun showStutterNotice(message: String) {
+        if (stutterNotice?.parent !== root) {
+            stutterNotice = text("", 13f, Color.argb(235, 220, 220, 220)).apply {
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                background = rounded(Color.argb(170, 11, 15, 21), Color.TRANSPARENT)
+                isFocusable = false
+                visibility = View.GONE
+            }
+            root.addView(
+                stutterNotice,
+                FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    .apply { setMargins(0, 0, 0, dp(72)) },
+            )
+        }
+        stutterNotice?.apply {
+            text = message
+            visibility = View.VISIBLE
+            bringToFront()
+        }
+        main.removeCallbacks(hideStutterNotice)
+        main.postDelayed(hideStutterNotice, 3000)
     }
 
     private fun maybeShowNetworkHint(reason: String?) {
@@ -5502,6 +5738,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
             val id = detail?.episodes?.getOrNull(episodeIndex)
             if (mode != library.videoDecoderMode || inPlayer && mode != decoderMode(id)) {
                 library.videoDecoderMode = mode
+                sessionDecoderOverride = null
                 id?.let(decoderRecovery::clear)
                 qualityRecovery.clear()
                 if (!inPlayer) {
@@ -5564,11 +5801,60 @@ settingsAccountStatus?.text = accountSettingsLabel()
             .filter { it.isNotBlank() }.distinct().joinToString("  ·  ")
         content.addView(text(meta, 14f, muted).apply { setPadding(0, dp(8), 0, dp(8)) })
         // safe12: same episode/season data as the playback badge.
-        val badgeLine = text(episodeBadgeText(data), 15f, accent).apply {
+        // safe13: clickable — plays the displayed episode directly.
+        var infoDialog: AlertDialog? = null
+        val badgeLine = text(episodeBadgeText(data) + "  ▶ 点按播放这一集", 15f, accent).apply {
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            contentDescription = "播放${episodeBadgeText(data)}"
+        }
+        focusStyle(badgeLine)
+        badgeLine.setOnClickListener {
+            val target = episodeIndex
+            infoDialog?.dismiss()
+            if (screen == "player" && detail?.series?.id == series.id &&
+                target == episodeIndex && player != null
+            ) {
+                // Already on that episode: resume playback.
+                if (requestedAutoplay && !sleepStopped) player?.play()
+            } else {
+                playSelectedEpisode(target)
+            }
         }
         content.addView(badgeLine)
+        // safe13: favorite (star) + like (heart) in series info.
+        val socialRow = row()
+        lateinit var infoFavorite: TextView
+        lateinit var infoLike: TextView
+        fun paintInfoSocial() {
+            infoFavorite.text = "收藏 ${favoriteStateLabel(series.id)}"
+            infoLike.text =
+                if (library.liked(series.id)) "点赞 ♥ 已点赞" else "点赞 ♡ 未点赞"
+        }
+        infoFavorite = button("") {
+            if (cloudAccount.signedIn) accountFavoriteAction(series, infoFavorite)
+            else Toast.makeText(
+                this,
+                if (library.toggle(series)) "已加入本机收藏" else "已取消本机收藏",
+                Toast.LENGTH_SHORT,
+            ).show()
+            paintInfoSocial()
+        }
+        infoLike = button("") {
+            val liked = library.toggleLiked(series.id)
+            Toast.makeText(
+                this,
+                if (liked) "已点赞 ♥" else "已取消点赞",
+                Toast.LENGTH_SHORT,
+            ).show()
+            paintInfoSocial()
+        }
+        paintInfoSocial()
+        socialRow.addView(infoFavorite, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            rightMargin = dp(8)
+        })
+        socialRow.addView(infoLike, LinearLayout.LayoutParams(0, -2, 1f))
+        content.addView(socialRow)
 
         // safe10: two tabs — 简介 (intro + related rows) / 评论与剧评.
         val introBox = column()
@@ -5639,6 +5925,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
             .setView(scroll)
             .setPositiveButton("关闭", null)
             .create()
+        infoDialog = dialog
+        // safe13: explicit focus path badge -> favorite/like -> tabs.
+        infoFavorite.nextFocusUpId = badgeLine.id
+        infoLike.nextFocusUpId = badgeLine.id
+        introTab.nextFocusUpId = infoFavorite.id
+        commentsTab.nextFocusUpId = infoLike.id
         dialog.setOnDismissListener {
             commentsDispose?.invoke()
             if (wasPlaying && foreground && screen == "player" && requestedAutoplay && !sleepStopped)
@@ -5745,7 +6037,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     .distinctBy { it.series.id }
                     .sortedBy { RelatedWorks.seasonNumberOf(it) ?: Int.MAX_VALUE }
                 seasonTotalsCache = series.id to RelatedWorks.seasonTotals(series, rows)
-                badgeLine.text = episodeBadgeText(data)
+                badgeLine.text = episodeBadgeText(data) + "  ▶ 点按播放这一集"
                 posterRow("本剧所有季", seasons, markCurrent = true)
                 posterRow("其它相关剧集", others, markCurrent = false)
             },
@@ -6038,6 +6330,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
         cancelNextSeries()
         social.reset()
         cancelRecovery()
+        // safe13: leaving the player cancels and deletes the prefetch cache.
+        cancelDiskPrefetch(clearFiles = true)
+        diskPrefetchDoneFor = null
         cancelPrefetchState(keepPrepared)
         relayStopAsync()
         cancelEpisodeSwitch()
@@ -6447,6 +6742,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
         saveProgress()
         cloudAccount.destroy()
         releasePlayer()
+        // safe13: app exit deletes the prefetch cache.
+        cancelDiskPrefetch(clearFiles = true)
+        diskPrefetchWorker.shutdownNow()
         library.close()
         artwork.close()
         releaseCatalogViews()

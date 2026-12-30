@@ -224,6 +224,7 @@ class Library(context: Context) {
                     "searches" -> state.searches().let { rows -> { SearchHistory.encode(rows) } }
                     "watched" -> state.watched().let { ids -> { ids } }
                     "hidden" -> state.hidden().let { ids -> { ids } }
+                    "liked" -> state.liked().let { ids -> { ids } }
                     else -> error("Unknown library partition")
                 }
         }
@@ -247,6 +248,10 @@ class Library(context: Context) {
     fun watched(id: String) = state().watched(id)
 
     fun hidden() = state().hidden()
+
+    fun liked(id: String) = state().liked(id)
+
+    fun toggleLiked(id: String) = state().toggleLiked(id).also { persist("liked") }
 
     fun favoriteUpdate(id: String) = state().favoriteUpdate(id)
 
@@ -439,7 +444,7 @@ class Library(context: Context) {
     /** Local partitions that belong to the account in use (safe6). */
     private val personalKeys = listOf(
         "favorites", "later", "progress", "watched", "hidden", "searches",
-        "favoriteUpdates",
+        "favoriteUpdates", "liked",
     )
 
     private fun homeKey(type: ContentType) = "home-${type.storedValue}"
@@ -459,6 +464,7 @@ class Library(context: Context) {
             values["progress"] = LibraryDisk.history(state.history())
             values["watched"] = state.watched()
             values["hidden"] = state.hidden()
+            values["liked"] = state.liked()
             values["searches"] = SearchHistory.encode(state.searches())
             values["favoriteUpdates"] = LibraryDisk.updates(state.updates())
             homes.forEach { (type, page) ->
@@ -520,6 +526,7 @@ class Library(context: Context) {
             "progress",
             "watched",
             "hidden",
+            "liked",
             "searches",
             "favoriteUpdates",
         )
