@@ -331,4 +331,18 @@ class RelatedWorksTest {
         val tagged = RelatedWork(Series("6", "急诊摸鱼王之妙手回春"), "第2季", false, 0, "第2季")
         assertEquals(tagged, RelatedWorks.nextSeason(current, listOf(tagged)) { emptyList() })
     }
+
+    @Test
+    fun seasonTotalsAndBadgeFormat() {
+        val current = Series("3", "急诊摸鱼王第三季")
+        val rows = (1..8).filter { it != 3 }.map { n ->
+            RelatedWork(Series("$n", "急诊摸鱼王第${n}季"), "第${n}季", false, n, "第${n}季")
+        } + RelatedWork(Series("9", "急诊摸鱼王第九季"), "第9季", true, 9, "第9季")
+        // Upcoming season 9 does not count until it launches.
+        assertEquals(3 to 8, RelatedWorks.seasonTotals(current, rows))
+        assertEquals("23/105集，3/8季", RelatedWorks.episodeBadge(23, 105, 3, 8))
+        assertEquals("23/105集", RelatedWorks.episodeBadge(23, 105, 1, 1))
+        assertEquals("23/105集，第3季", RelatedWorks.episodeBadge(23, 105, 3, 3))
+        assertEquals(1 to 1, RelatedWorks.seasonTotals(Series("1", "单季剧"), emptyList()))
+    }
 }

@@ -21,6 +21,8 @@ internal data class ViewingPreferences(
     val playbackRoute: PlaybackRouteTag = PlaybackRouteTag.AUTO,
     val seriesAutoplay: Boolean = true,
     val showNetworkSpeed: Boolean = false,
+    // safe12: episode/season badge at each episode start, default ON.
+    val showEpisodeBadge: Boolean = true,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -42,6 +44,7 @@ internal data class ViewingPreferences(
                 route,
                 values["seriesAutoplay"] as? Boolean ?: true,
                 values["showNetworkSpeed"] as? Boolean ?: false,
+                values["showEpisodeBadge"] as? Boolean ?: true,
             )
         }
     }

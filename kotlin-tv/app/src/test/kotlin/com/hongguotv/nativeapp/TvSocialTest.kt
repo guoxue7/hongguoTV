@@ -189,6 +189,28 @@ class TvSocialTest {
     }
 
     @Test
+    fun danmakuEmojiSegmentsBecomeIconsNotChineseText() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val segments = CommentEmoji(controller.get())
+                .segments("好看[笑哭]太绝了[吃瓜][未知表情]666[赞]")
+            assertEquals(
+                listOf(
+                    CommentEmoji.Segment.Text("好看"),
+                    CommentEmoji.Segment.Image("1f602"),
+                    CommentEmoji.Segment.Text("太绝了"),
+                    CommentEmoji.Segment.Text("\uD83C\uDF49"),
+                    CommentEmoji.Segment.Text("[未知表情]666"),
+                    CommentEmoji.Segment.Image("1f44d"),
+                ),
+                segments,
+            )
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun commentSignatureWorksOnAndroid6And8() {
         val headers =
             com.hongguotv.core

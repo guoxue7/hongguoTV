@@ -108,6 +108,28 @@ object RelatedWorks {
         ) to ordered(current, other)
     }
 
+    /**
+     * safe12: (current season, total launched seasons) for the episode badge
+     * and series-info line. Total counts this series' own launched seasons
+     * from 相关作品 plus the current one; upcoming seasons do not count
+     * until they launch, so a fresh season raises the total on next check.
+     */
+    fun seasonTotals(current: Series, rows: List<RelatedWork>): Pair<Int, Int> {
+        val currentSeason = currentSeasonNumber(current)
+        val own = grouped(current, rows).first.filter { !it.upcoming }
+        val highest = own.mapNotNull { seasonNumberOf(it) }.maxOrNull() ?: currentSeason
+        val total = maxOf(currentSeason, highest, own.size + 1)
+        return currentSeason to total
+    }
+
+    /** safe12 badge text, e.g. 「23/105集，3/8季」; unknown totals degrade. */
+    fun episodeBadge(episode: Int, episodeTotal: Int, season: Int, seasonTotal: Int): String {
+        val episodes = if (episodeTotal > 0) "$episode/${episodeTotal}集" else "第${episode}集"
+        return if (seasonTotal > 1) "$episodes，$season/${seasonTotal}季"
+        else if (season > 1) "$episodes，第${season}季"
+        else episodes
+    }
+
     fun ordered(current: Series, rows: List<RelatedWork>): List<RelatedWork> = rows.sortedWith(
         compareBy<RelatedWork> { if (stem(it.series.title) == stem(current.title)) 0 else 1 }
             .thenBy { stem(it.series.title) }

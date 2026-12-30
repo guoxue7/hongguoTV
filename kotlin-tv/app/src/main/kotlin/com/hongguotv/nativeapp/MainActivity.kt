@@ -519,7 +519,8 @@ class MainActivity : Activity() {
     }
 
     private fun playerModalOpen() =
-        tvTools.showing || relayDialog != null || social.showing
+        tvTools.showing || relayDialog != null || social.showing ||
+            networkHintDialog?.isShowing == true
 
     private fun playerControlsOpen() =
         panel || playError || recoveryDisplayActive ||
@@ -541,6 +542,19 @@ class MainActivity : Activity() {
     private var currentRendition: Rendition? = null
     private var currentTiers: List<Rendition> = emptyList()
     private var autoDowngrades = 0
+    // safe12: episode/season badge + once-per-session network hint.
+    private var episodeBadge: TextView? = null
+    private var badgeEpisodeId: String? = null
+    private val hideEpisodeBadge = Runnable { episodeBadge?.visibility = View.GONE }
+    private var seasonTotalsCache: Pair<String, Pair<Int, Int>>? = null
+    private var networkHintShown = false
+    private var networkHintDialog: AlertDialog? = null
+    private var networkHintActionTaken = false
+    private var bufferingEpisodes = 0
+    private var bufferingSince = 0L
+    private var wasBuffering = false
+    private var playerSessionStartedAt = 0L
+    private val wifiHintCheck = Runnable { maybeShowNetworkHint(wifiBandReason()) }
     private val stallGuard = PlaybackStallGuard()
     private var lastPlaybackDiagnosticAt = 0L
     private val tick =
@@ -556,6 +570,7 @@ class MainActivity : Activity() {
                     maybePrepareSeries()
                     updateSeasonBanner()
                     val now = android.os.SystemClock.elapsedRealtime()
+                    checkPoorNetwork(now)
                     updatePlaybackNetworkSpeed(now)
                     if (android.util.Log.isLoggable("HGPlayback", android.util.Log.DEBUG) && now - lastPlaybackDiagnosticAt >= 1000) {
                         player?.let { p ->
@@ -2573,6 +2588,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     route = setting("播放线路  ·  ${library.playbackRoute.label}") { showRoutePicker(route, false) }
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
+                    toggle("播放时显示集数/季数", library.showEpisodeBadge) { library.showEpisodeBadge = it }
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -3120,6 +3136,16 @@ settingsAccountStatus?.text = accountSettingsLabel()
         automaticNext: Boolean = false,
         recreateView: Boolean = false,
     ) {
+        // safe12: entering the player starts a new viewing session; the
+        // network hint may show once per session, not once per episode.
+        if (screen != "player") {
+            networkHintShown = false
+            bufferingEpisodes = 0
+            bufferingSince = 0L
+            wasBuffering = false
+            badgeEpisodeId = null
+            playerSessionStartedAt = android.os.SystemClock.elapsedRealtime()
+        }
         val keepOverlayHidden = screen == "player" && !panel && hud.visibility != View.VISIBLE
         val restoreControls = automaticNext && panel && !playError
         val restoreTouchControls = touchControls
@@ -3159,6 +3185,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
             pausedForLifecycle = false
             player?.seekToNextMediaItem()
             player?.play()
+            episodeIndex = selectedIndex
+            group = episodeIndex / 20
+            onNewEpisodeStarted()
             return
         }
         val requestedId = data.episodes[selectedIndex]
@@ -3348,6 +3377,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
             )
             fitPlaybackOverlay()
         }
+        ensureEpisodeBadge()
+        if (!recovering && !autoDowngrade) onNewEpisodeStarted()
         playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
         playbackText.text = preparingPlaybackText(recoveryDisplayActive, lastPlaybackFailure, false)
         progressBar.progress = 0
@@ -3839,6 +3870,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
         if (!panel) transportPlay = null
         saveProgress()
         syncMediaSession()
+        onNewEpisodeStarted()
         android.util.Log.i("HongguoTV", "Playback queue transition episode=${episodeIndex+1}")
         if (completed && sleepTimer.episodeEnded()) stopForSleep()
         return true
@@ -5297,6 +5329,159 @@ settingsAccountStatus?.text = accountSettingsLabel()
         }, onBack = { showPlaybackSettings(anchor) })
     }
 
+
+    // ---- safe12: episode/season badge ----
+
+    private fun ensureEpisodeBadge() {
+        if (episodeBadge?.parent === root) return
+        episodeBadge = text("", 20f, Color.WHITE).apply {
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            // Pill with accent border: visually distinct from scrolling danmaku.
+            background = rounded(Color.argb(200, 11, 15, 21), accent)
+            isFocusable = false
+            visibility = View.GONE
+        }
+        root.addView(
+            episodeBadge,
+            FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                setMargins(dp(24), dp(20), 0, 0)
+            },
+        )
+    }
+
+    private fun episodeBadgeText(data: Detail): String {
+        val cached = seasonTotalsCache?.takeIf { it.first == data.series.id }?.second
+        val season = cached?.first ?: RelatedWorks.currentSeasonNumber(data.series)
+        val total = cached?.second ?: season
+        return RelatedWorks.episodeBadge(episodeIndex + 1, data.episodes.size, season, total)
+    }
+
+    /** Every new episode: badge for 3s, background season check, WiFi hint check. */
+    private fun onNewEpisodeStarted() {
+        val data = detail ?: return
+        val id = data.episodes.getOrNull(episodeIndex) ?: return
+        val isNewEpisode = id != badgeEpisodeId
+        badgeEpisodeId = id
+        refreshSeasonTotals(data.series)
+        if (isNewEpisode && library.showEpisodeBadge) {
+            ensureEpisodeBadge()
+            episodeBadge?.apply {
+                text = episodeBadgeText(data)
+                visibility = View.VISIBLE
+                bringToFront()
+            }
+            main.removeCallbacks(hideEpisodeBadge)
+            main.postDelayed(hideEpisodeBadge, 3000)
+        }
+        main.removeCallbacks(wifiHintCheck)
+        main.postDelayed(wifiHintCheck, 2500)
+    }
+
+    /** Force-refresh 相关作品 so a newly launched season raises the total. */
+    private fun refreshSeasonTotals(series: Series) {
+        io.submit {
+            val rows = runCatching { repository.related(series.id, force = true) }.getOrNull()
+                ?: return@submit
+            val totals = RelatedWorks.seasonTotals(series, rows)
+            main.post {
+                if (isDestroyed) return@post
+                seasonTotalsCache = series.id to totals
+                val data = detail
+                if (screen == "player" && data?.series?.id == series.id &&
+                    episodeBadge?.visibility == View.VISIBLE
+                ) episodeBadge?.text = episodeBadgeText(data)
+            }
+        }
+    }
+
+    // ---- safe12: network hint (2.4G WiFi / poor network), once per session ----
+
+    private fun wifiBandReason(): String? = try {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE)
+            as? android.net.wifi.WifiManager
+        @Suppress("DEPRECATION")
+        val info = wifi?.connectionInfo
+        val onWifi = if (Build.VERSION.SDK_INT >= 23) {
+            connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        } else info != null && info.networkId != -1
+        // Wired ethernet / unknown band: no hint on this criterion.
+        if (onWifi && info != null && info.frequency in 2400..2500)
+            "当前连接的是 2.4G WiFi，带宽容易受限" else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun checkPoorNetwork(now: Long) {
+        val p = player ?: return
+        val buffering = p.playbackState == Player.STATE_BUFFERING
+        val settled = playbackReady && now - playerSessionStartedAt > 10_000
+        if (buffering && !wasBuffering) {
+            bufferingSince = now
+            if (settled) bufferingEpisodes++
+        }
+        if (!buffering) bufferingSince = 0L
+        wasBuffering = buffering
+        if (!settled || !requestedAutoplay) return
+        val longStall = buffering && bufferingSince > 0 && now - bufferingSince > 6000
+        if (bufferingEpisodes >= 3 || longStall)
+            maybeShowNetworkHint("网络不稳定，播放多次缓冲")
+    }
+
+    private fun maybeShowNetworkHint(reason: String?) {
+        if (reason == null || networkHintShown || screen != "player" || !foreground ||
+            isDestroyed || library.autoQualityDowngrade || playError || panel ||
+            playerModalOpen() || episodePanel != null
+        ) return
+        networkHintShown = true
+        networkHintActionTaken = false
+        val wasPlaying = player?.isPlaying == true
+        if (wasPlaying) player?.pause()
+        val body = column().apply { setPadding(dp(24), dp(16), dp(24), dp(16)) }
+        body.addView(text("网络提示", 20f).apply { setTypeface(null, Typeface.BOLD) })
+        body.addView(text(
+            "$reason。降低分辨率可以减少缓冲。" +
+                if (quality.isNotBlank()) "\n当前清晰度：$quality" else "",
+            15f, muted,
+        ).apply { setPadding(0, dp(8), 0, dp(14)) })
+        lateinit var dialog: AlertDialog
+        fun choice(label: String, action: () -> Unit): TextView =
+            button(label) {
+                networkHintActionTaken = true
+                dialog.dismiss()
+                action()
+            }.also { body.addView(it, lp(-1, -2).apply { bottomMargin = dp(8) }) }
+        val auto = choice("自动降低分辨率（开启后以后自动）") {
+            setAutoQualityDowngrade(true, true)
+        }
+        choice("本次降低分辨率") {
+            val id = detail?.episodes?.getOrNull(episodeIndex)
+            val lowered = id != null && qualityRecovery.reduceOnce(
+                id, attemptedQuality, currentTrack, currentTiers,
+            ) { playbackSafety.accepts(it) && CodecCapabilities.supports(it, decoderScope(id)) }
+            if (lowered) playEpisode(episodeIndex, currentPosition(), requestedAutoplay)
+            else {
+                Toast.makeText(this, "当前已是较低清晰度", Toast.LENGTH_SHORT).show()
+                if (wasPlaying) player?.play()
+            }
+        }
+        choice("保持当前清晰度") {
+            if (wasPlaying && screen == "player") player?.play()
+        }
+        dialog = AlertDialog.Builder(this).setView(body).create()
+        networkHintDialog = dialog
+        dialog.setOnDismissListener {
+            if (networkHintDialog === dialog) networkHintDialog = null
+            // Back key / outside dismiss = keep current quality.
+            if (!networkHintActionTaken && wasPlaying && foreground &&
+                screen == "player" && requestedAutoplay && !sleepStopped
+            ) player?.play()
+        }
+        dialog.show()
+        auto.requestFocus()
+    }
+
     private fun setAutoQualityDowngrade(enabled: Boolean, inPlayer: Boolean) {
         if (library.autoQualityDowngrade == enabled) return
         library.autoQualityDowngrade = enabled
@@ -5378,6 +5563,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
         val meta = listOf("共 ${data.episodes.size} 集", series.badge, series.tags)
             .filter { it.isNotBlank() }.distinct().joinToString("  ·  ")
         content.addView(text(meta, 14f, muted).apply { setPadding(0, dp(8), 0, dp(8)) })
+        // safe12: same episode/season data as the playback badge.
+        val badgeLine = text(episodeBadgeText(data), 15f, accent).apply {
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        }
+        content.addView(badgeLine)
 
         // safe10: two tabs — 简介 (intro + related rows) / 评论与剧评.
         val introBox = column()
@@ -5553,6 +5744,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 val seasons = (ownSeasons + currentWork)
                     .distinctBy { it.series.id }
                     .sortedBy { RelatedWorks.seasonNumberOf(it) ?: Int.MAX_VALUE }
+                seasonTotalsCache = series.id to RelatedWorks.seasonTotals(series, rows)
+                badgeLine.text = episodeBadgeText(data)
                 posterRow("本剧所有季", seasons, markCurrent = true)
                 posterRow("其它相关剧集", others, markCurrent = false)
             },
@@ -5859,6 +6052,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
         hideSeekHint()
         main.removeCallbacks(hideHud)
         main.removeCallbacks(seekRunnable)
+        main.removeCallbacks(hideEpisodeBadge)
+        main.removeCallbacks(wifiHintCheck)
+        networkHintDialog?.dismiss()
+        networkHintDialog = null
+        episodeBadge = null
+        badgeEpisodeId = null
         pendingSeek = null
         touchSeekMediaId = null
         playerListener?.let { player?.removeListener(it) }

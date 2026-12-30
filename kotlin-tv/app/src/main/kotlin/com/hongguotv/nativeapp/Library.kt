@@ -89,6 +89,12 @@ class Library(context: Context) {
             viewing = viewing.copy(showNetworkSpeed = value)
             put("showNetworkSpeed", value)
         }
+    var showEpisodeBadge: Boolean
+        get() = viewing.showEpisodeBadge
+        set(value) {
+            viewing = viewing.copy(showEpisodeBadge = value)
+            put("showEpisodeBadge", value)
+        }
     var portraitPlayback: Boolean
         get() = viewing.portraitPlayback
         set(value) {
@@ -376,7 +382,7 @@ class Library(context: Context) {
     private val settingKeys = listOf(
         "startupTab", "startupPage", "homeAutoplay", "clockMode", "seasonAutoplay",
         "videoDecoderMode", "forceSoftwareDecoding", "autoQualityDowngrade",
-        "portraitPlayback", "playbackRouteTag", "seriesAutoplay", "showNetworkSpeed",
+        "portraitPlayback", "playbackRouteTag", "seriesAutoplay", "showNetworkSpeed", "showEpisodeBadge",
         "quality", "playbackSpeed", "autoNext", "contentType", "frameMode",
         "videoRotation", "alwaysShowProgress",
     )
@@ -394,6 +400,7 @@ class Library(context: Context) {
         values["playbackRouteTag"] = viewing.playbackRoute.name
         values["seriesAutoplay"] = viewing.seriesAutoplay
         values["showNetworkSpeed"] = viewing.showNetworkSpeed
+        values["showEpisodeBadge"] = viewing.showEpisodeBadge
         if (isLoaded) {
             val settings = state().settings
             values["quality"] = settings.quality

@@ -11,54 +11,61 @@ import android.widget.TextView
 
 /** safe8: in-app changelog. Newest first; add an entry every release. */
 internal object Changelog {
-    val entries: List<Pair<String, List<String>>> = listOf(
-        "0.16.46-safe11" to listOf(
+    // safe12: every entry carries its release date, shown in the popup and history.
+    val entries: List<Triple<String, String, List<String>>> = listOf(
+        Triple("0.16.47-safe12", "2026-12-30", listOf(
+            "弹幕里的 emoji 显示为图标，不再显示汉字占位",
+            "更新记录每版加上更新日期",
+            "检测到 2.4G WiFi 或网络不好时，弹窗建议降低分辨率（一次观看只弹一次），可开启自动降低",
+            "每集开始左上角显示集数/季数（如 23/105集，3/8季）3 秒，设置-播放可关；剧集信息同步显示",
+        )),
+        Triple("0.16.46-safe11", "2026-12-28", listOf(
             "修复老盒子/老电视上剧集不显示、检查更新报证书错误：内置新版根证书",
-        ),
-        "0.16.45-safe10" to listOf(
+        )),
+        Triple("0.16.45-safe10", "2026-12-27", listOf(
             "剧集信息页「简介」与「评论与剧评」改为两个 TAB",
             "评论加载失败自动重试，不用再反复按确认",
             "评论与剧评字号减小，一屏显示更多",
             "相关剧集分两排：本剧所有季、其它相关剧集，均带海报与上线状态",
-        ),
-        "0.16.44-safe9" to listOf(
+        )),
+        Triple("0.16.44-safe9", "2026-12-27", listOf(
             "评论与剧评整合到剧集信息页面",
             "应用更名「红果TV」",
             "剧集信息按钮换新图标，与更多设置区分",
             "修复账号切换列表不能点击切换",
             "检查更新更稳定：失败自动重试，并可经 GitHub 官方接口备用查询",
-        ),
-        "0.16.43-safe8" to listOf(
+        )),
+        Triple("0.16.43-safe8", "2026-12-27", listOf(
             "左侧边栏最下方设置与账号上下对调位置",
             "点击账号在右侧显示账号切换菜单，直接切换；下方「...」进入账号设置",
             "跨季连播改为从红果相关作品查找下一季，修复「急诊摸鱼王」等剧集接不上",
             "新增剧集信息按钮：简介、集数与相关剧集（详情页与播放器）",
             "选集一次显示所有剧集，区分已观看与正在观看",
             "更新后显示版本更新内容，设置-关于应用可查看以往更新",
-        ),
-        "0.16.42-safe7" to listOf(
+        )),
+        Triple("0.16.42-safe7", "2026-12-26", listOf(
             "修复播完一季不接下一季、反而播放其他剧",
             "切换账号后直接打开首页",
-        ),
-        "0.16.41-safe6" to listOf(
+        )),
+        Triple("0.16.41-safe6", "2026-12-25", listOf(
             "账号切换时历史、收藏、搜索与首页等个性化信息全部同步",
             "桌面图标资源改名，解决电视桌面图标不更新",
-        ),
-        "0.16.40-safe5" to listOf(
+        )),
+        Triple("0.16.40-safe5", "2026-12-25", listOf(
             "切换账号立即生效",
             "看完整部后自动接相关剧单下一部默认开启",
             "更新下载并安装一次完成",
-        ),
-        "0.16.39-safe4" to listOf(
+        )),
+        Triple("0.16.39-safe4", "2026-12-25", listOf(
             "默认设置调整：自动降低清晰度关、弹幕字号 14、常驻播放进度开",
             "扫码移入设置；点击账号直接显示账号列表切换",
             "设置随账号同步；每次启动检查更新；检查更新移入关于应用",
-        ),
-        "0.16.38-safe3" to listOf(
+        )),
+        Triple("0.16.38-safe3", "2026-12-25", listOf(
             "改为 GitHub 编译发布，应用内自动检查更新（仅 GitHub 官方地址）",
             "应用更名「红果」，更换新图标",
             "切换及登录账号移到首页左侧边栏下部明显位置",
-        ),
+        )),
     )
 
     private fun prefs(context: Context) =
@@ -77,16 +84,16 @@ internal object Changelog {
     fun showHistory(activity: Activity) =
         show(activity, "版本更新内容", entries)
 
-    private fun show(activity: Activity, title: String, shown: List<Pair<String, List<String>>>) {
+    private fun show(activity: Activity, title: String, shown: List<Triple<String, String, List<String>>>) {
         val density = activity.resources.displayMetrics.density
         fun dp(n: Int) = (n * density).toInt()
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(14), dp(24), dp(14))
         }
-        shown.forEach { (version, lines) ->
+        shown.forEach { (version, date, lines) ->
             content.addView(TextView(activity).apply {
-                text = version
+                text = "$version · $date"
                 textSize = 17f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(TvStyle.text)

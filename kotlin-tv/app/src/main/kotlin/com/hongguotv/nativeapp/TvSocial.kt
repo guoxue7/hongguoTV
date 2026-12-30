@@ -584,8 +584,24 @@ class TvSocial(
         private var travelMs = DEFAULT_TRAVEL_MS
         private var firstBaseline = 0f
         private var lineHeightPx = 0
+        // safe12: parsed emoji segments per display text, rebuilt on layout.
+        private val segmentCache = mutableMapOf<String, List<CommentEmoji.Segment>>()
+
+        private fun segmentsOf(text: String): List<CommentEmoji.Segment> =
+            segmentCache.getOrPut(text) { emoji.segments(text) }
+
+        private fun emojiSizePx(): Float = fill.textSize * 1.15f
+
+        private fun measureDisplay(text: String): Float =
+            segmentsOf(text).sumOf { segment ->
+                when (segment) {
+                    is CommentEmoji.Segment.Text -> fill.measureText(segment.value).toDouble()
+                    is CommentEmoji.Segment.Image -> emojiSizePx().toDouble()
+                }
+            }.toFloat()
 
         fun setRows(values: List<JSONObject>) {
+            if (segmentCache.size > 512) segmentCache.clear()
             items = values.mapNotNull {
                 val text = it.optString("text").trim()
                 val at = it.optLong("timeMS", -1)
@@ -634,7 +650,7 @@ class TvSocial(
                 merge = prefs.getBoolean("merge", true),
                 allowOverlap = !prefs.getBoolean("avoidOverlap", true),
                 density = DanmakuDensity.fromPreference(prefs.getString("density", null)),
-                measureText = fill::measureText,
+                measureText = ::measureDisplay,
             )
             invalidate()
         }
@@ -659,10 +675,31 @@ class TvSocial(
                 val hasOutline = outline.strokeWidth > 0f
                 for (index in first until end) {
                     val item = scheduled[index]
-                    val x = item.xAt(now, width)
+                    var x = item.xAt(now, width)
                     val y = firstBaseline + item.lane * lineHeightPx
-                    if (hasOutline) canvas.drawText(item.text, x, y, outline)
-                    canvas.drawText(item.text, x, y, fill)
+                    // safe12: draw emoji placeholders as icons, not Chinese text.
+                    for (segment in segmentsOf(item.text)) {
+                        when (segment) {
+                            is CommentEmoji.Segment.Text -> {
+                                if (hasOutline) canvas.drawText(segment.value, x, y, outline)
+                                canvas.drawText(segment.value, x, y, fill)
+                                x += fill.measureText(segment.value)
+                            }
+                            is CommentEmoji.Segment.Image -> {
+                                val size = emojiSizePx()
+                                emoji.bitmap(segment.file)?.let { bitmap ->
+                                    val top = y - fill.textSize * 0.88f
+                                    canvas.drawBitmap(
+                                        bitmap,
+                                        null,
+                                        RectF(x, top, x + size, top + size),
+                                        fill,
+                                    )
+                                }
+                                x += size
+                            }
+                        }
+                    }
                 }
                 canvas.restoreToCount(saveCount)
             }

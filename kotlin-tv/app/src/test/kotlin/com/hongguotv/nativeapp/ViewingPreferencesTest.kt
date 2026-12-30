@@ -34,6 +34,11 @@ class ViewingPreferencesTest {
         assertTrue(ViewingPreferences.decode(mapOf("showNetworkSpeed" to true)).showNetworkSpeed)
         assertFalse(ViewingPreferences.decode(mapOf("showNetworkSpeed" to "true")).showNetworkSpeed)
     }
+    @Test fun episodeBadgeDefaultsOnAndPreservesExplicitOff() {
+        assertTrue(ViewingPreferences.decode(emptyMap<String, Any>()).showEpisodeBadge)
+        assertFalse(ViewingPreferences.decode(mapOf("showEpisodeBadge" to false)).showEpisodeBadge)
+        assertTrue(ViewingPreferences.decode(mapOf("showEpisodeBadge" to "false")).showEpisodeBadge)
+    }
     @Test fun oldInstallKeepsHomeAndAutoplay() {
         val p = ViewingPreferences.decode(emptyMap<String, Any>())
         assertEquals(0, p.initialTab())
