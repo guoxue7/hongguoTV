@@ -33,6 +33,13 @@ internal class TvGlyph(private val kind: Int, private val size: Int, var ink: In
             7 -> { c.drawCircle(10.5f,10.5f,6.5f,pen); line(15.5f,15.5f,21f,21f) }
             2 -> { line(5f,20f,5f,12f); line(12f,20f,12f,4f); line(19f,20f,19f,8f) }
             3 -> { c.drawCircle(12f,8f,4f,pen); c.drawArc(4f,14f,20f,28f,180f,180f,false,pen) }
+            // safe14: switch-account = two overlapping heads, distinct from 我的 (kind 3).
+            16 -> {
+                c.drawCircle(16.5f,7.5f,3f,pen)
+                c.drawArc(11.5f,12f,21.5f,24f,180f,180f,false,pen)
+                c.drawCircle(9f,9f,3.8f,pen)
+                c.drawArc(2.5f,14.5f,15.5f,27f,180f,180f,false,pen)
+            }
             else -> { c.drawCircle(12f,12f,7f,pen); c.drawCircle(12f,12f,2.5f,pen); for(i in 0..7) { c.save(); c.rotate(i*45f,12f,12f); line(12f,2f,12f,5f); c.restore() } }
         }
         c.restore()

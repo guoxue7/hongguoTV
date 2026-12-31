@@ -39,6 +39,8 @@ private const val PLAYBACK_PREPARATION_MILLIS = 20_000L
 private const val FIRST_FRAME_STALL_MILLIS = 20_000L
 private const val FIRST_FRAME_PROGRESS_WINDOW_MILLIS = 3_000L
 private const val RETURN_TO_INTERFACE_SCALE = "return_to_interface_scale"
+// safe14: player-menu up/down hint bubble shows once per app run.
+private var menuHintBubbleShown = false
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : Activity() {
@@ -535,6 +537,10 @@ class MainActivity : Activity() {
     private var playbackNetworkSpeed: TextView? = null
     private val networkSpeed = PlaybackNetworkSpeed()
     private var transportPlay: TextView? = null
+    // safe14: pending up/down selection in the player menu (tag to value).
+    private var pendingMenuChoice: Pair<String, Int>? = null
+    private var menuChoiceNotice: TextView? = null
+    private val hideMenuChoiceNotice = Runnable { menuChoiceNotice?.visibility = View.GONE }
     private var sleepButton: TextView? = null
     private var relayDialog: AlertDialog? = null
     private var pendingSeek: Long? = null
@@ -551,6 +557,65 @@ class MainActivity : Activity() {
     private var badgeEpisodeId: String? = null
     private val hideEpisodeBadge = Runnable { episodeBadge?.visibility = View.GONE }
     private var seasonTotalsCache: Pair<String, Pair<Int, Int>>? = null
+    // safe14: 热度/收藏数 cache + coalesced batch loading for cards/details.
+    private val seriesStatsCache = linkedMapOf<String, SeriesStats>()
+    private val seriesStatsAttempted = mutableSetOf<String>()
+    private val seriesStatsWaiters = mutableMapOf<String, MutableList<() -> Unit>>()
+    private var historyBackfillScope = -1
+    private val flushSeriesStats = Runnable {
+        val ids = seriesStatsWaiters.keys.filter { it !in seriesStatsCache }
+        if (ids.isEmpty()) {
+            val waiters = seriesStatsWaiters.values.flatten()
+            seriesStatsWaiters.clear()
+            waiters.forEach { it() }
+            return@Runnable
+        }
+        io.submit {
+            val fetched = runCatching { repository.seriesStatsBatch(ids) }
+                .getOrDefault(emptyMap())
+            main.post {
+                if (isDestroyed) return@post
+                seriesStatsCache.putAll(fetched)
+                seriesStatsAttempted += ids
+                while (seriesStatsCache.size > 200)
+                    seriesStatsCache.remove(seriesStatsCache.keys.first())
+                val waiters = ids.flatMap { seriesStatsWaiters.remove(it).orEmpty() }
+                // Ids queued while fetching flush on their own debounce.
+                waiters.forEach { it() }
+            }
+        }
+    }
+
+    /** Load 热度/收藏数 for [id] (coalesced); [done] runs on the main thread. */
+    private fun requestStats(id: String, done: () -> Unit) {
+        if (id in seriesStatsCache || id in seriesStatsAttempted) {
+            done()
+            return
+        }
+        seriesStatsWaiters.getOrPut(id) { mutableListOf() } += done
+        main.removeCallbacks(flushSeriesStats)
+        main.postDelayed(flushSeriesStats, 250)
+    }
+
+    private fun heatText(id: String): String? =
+        seriesStatsCache[id]?.heat?.takeIf { it > 0 }
+            ?.let { "🔥 热度 ${SeriesStats.formatCount(it)}" }
+
+    /** Compact card suffix, e.g. " · 🔥1687万"; empty until loaded/unknown. */
+    private fun heatSuffix(id: String): String =
+        seriesStatsCache[id]?.heat?.takeIf { it > 0 }
+            ?.let { " · 🔥${SeriesStats.formatCount(it)}" } ?: ""
+
+    /** Detail/info stats line; placeholder until loaded, empty if unavailable. */
+    private fun statsLine(id: String): String {
+        val stats = seriesStatsCache[id]
+            ?: return if (id in seriesStatsAttempted) "" else "🔥 热度 … · ☆ 收藏 …"
+        val parts = mutableListOf<String>()
+        if (stats.heat > 0) parts += "🔥 热度 ${SeriesStats.formatCount(stats.heat)}"
+        if (stats.collectCount > 0)
+            parts += "☆ 收藏 ${SeriesStats.formatCount(stats.collectCount)}"
+        return parts.joinToString("   ")
+    }
     private var networkHintShown = false
     private var networkHintDialog: AlertDialog? = null
     private var networkHintActionTaken = false
@@ -812,6 +877,33 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     if (isFavorites() && cloudAccount.favoriteState().message == "尚未读取账户收藏")
                         cloudAccount.refreshFavorites()
                 }
+            }
+            // safe14: once per account, backfill local history that is newer
+            // than (or missing from) the cloud copy, so watching done while
+            // uploads were failing still lands in the account.
+            if (cloudAccount.signedIn && cloudAccount.historyReady && library.isLoaded &&
+                historyBackfillScope != cloudAccount.historyScope
+            ) {
+                historyBackfillScope = cloudAccount.historyScope
+                val cutoff = System.currentTimeMillis() - 90L * 24 * 3600 * 1000
+                library.history().take(20)
+                    .filter { it.updatedAt >= cutoff }
+                    .forEach { local ->
+                        val cloud = cloudAccount.progress(local.series.id)
+                        if (cloud == null || local.updatedAt > cloud.updatedAt) {
+                            cloudAccount.upload(
+                                CloudProgress(
+                                    local.series, local.episodeId, local.episodeIndex,
+                                    local.position, local.duration, local.updatedAt,
+                                ),
+                                cloud?.episodeCount?.takeIf { it > 0 }
+                                    ?: EpisodeSummary.total(local.series.badge)
+                                        .takeIf { it > 0 }
+                                    ?: (local.episodeIndex + 1),
+                                force = true,
+                            )
+                        }
+                    }
             }
         }
         cloudAccount.onAccountAccepted = {
@@ -1284,7 +1376,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                         }
                     },
                     { id -> when {
-                        cloudAccount.signedIn && cloudAccount.accountFavorite(id) -> "★ 已收藏"
+                        cloudAccount.signedIn && cloudAccount.accountFavoriteEffective(id) -> "★ 已收藏"
                         cloudAccount.signedIn -> "☆ 收藏"
                         library.favorite(id) -> "★ 已收藏"
                         else -> "☆ 收藏"
@@ -1306,18 +1398,6 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     backgroundBusy = { gradualPreloader?.busy == true },
                     loadCover = ::loadCover,
                     related = ::showHomeRelated,
-                    like = { series, _ ->
-                        val liked = library.toggleLiked(series.id)
-                        Toast.makeText(
-                            this,
-                            if (liked) "已点赞 ♥" else "已取消点赞",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        homeFeed?.refreshAccountLabel()
-                    },
-                    likeLabel = { id ->
-                        if (library.liked(id)) "♥ 已点赞" else "♡ 点赞"
-                    },
                     autoNext = library.autoNext,
                     restoreProgress = library::progress,
                     saveProgress = { progress, count, force ->
@@ -1367,7 +1447,19 @@ settingsAccountStatus?.text = accountSettingsLabel()
             val browser = DiscoveryScreen(
             this, discoveryBrowser, nav[tab], ::loadCover,
             { openDetail(it, false) }, ::quickActions,
-            { selection, cursor, done ->
+            heat = { series, badge ->
+                val base = badge.text.toString()
+                if (heatSuffix(series.id).isNotEmpty()) {
+                    badge.text = base + heatSuffix(series.id)
+                } else {
+                    requestStats(series.id) {
+                        if (badge.isAttachedToWindow && badge.tag == series.id &&
+                            !badge.text.contains("🔥")
+                        ) badge.text = badge.text.toString() + heatSuffix(series.id)
+                    }
+                }
+            },
+            fetch = { selection, cursor, done ->
                 work({ repository.filteredDiscovery(selection, cursor) },
                     { done(it, null) }, { done(null, it) })
             },
@@ -1807,8 +1899,13 @@ settingsAccountStatus?.text = accountSettingsLabel()
                         tab == 2 -> position?.heat?.ifBlank { "热度暂无" } ?: "热度暂无"
                         else -> item.badge
                     }
+                // safe14: 热度 on 我的/热门/搜索 cards (ranking already has it).
+                val heatBase = summary
                 val badge =
-                    text(summary, 12f, if (tab == 2) accent else muted)
+                    text(
+                        if (tab == 2) summary else summary + heatSuffix(item.id),
+                        12f, if (tab == 2) accent else muted,
+                    )
                         .apply {
                             maxLines = if (tab == 5) 3 else if (tab == 3 || tab == 4) 2 else 1
                             minLines = maxLines
@@ -1819,6 +1916,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
                         }
                 card.addView(badge, lp(-1, -2))
                 if (isFavorites()) favoriteBadges[item.id] = badge
+                if (tab != 2 && heatSuffix(item.id).isEmpty()) {
+                    requestStats(item.id) {
+                        if (badge.isAttachedToWindow)
+                            badge.text = heatBase + heatSuffix(item.id)
+                    }
+                }
                 card.setOnClickListener {
                     if (reservationNotice(item, card)) return@setOnClickListener
                     catalogFocus = item.id
@@ -2316,7 +2419,24 @@ settingsAccountStatus?.text = accountSettingsLabel()
             HomeScreen.Shelf(
                 "hot",
                 "热门发现",
-                hot.take(10).map { HomeScreen.Entry(it, it.badge.ifBlank { "查看剧集" }) },
+                hot.take(10).map { series ->
+                    if (heatSuffix(series.id).isEmpty()) {
+                        requestStats(series.id) {
+                            homeScreen?.takeIf { it.isAttachedToWindow }?.updateEntry(
+                                "hot",
+                                HomeScreen.Entry(
+                                    series,
+                                    series.badge.ifBlank { "查看剧集" } +
+                                        heatSuffix(series.id),
+                                ),
+                            )
+                        }
+                    }
+                    HomeScreen.Entry(
+                        series,
+                        series.badge.ifBlank { "查看剧集" } + heatSuffix(series.id),
+                    )
+                },
                 if (hot.size > 10) {
                     { showCollection("hot") }
                 } else null,
@@ -2414,15 +2534,21 @@ settingsAccountStatus?.text = accountSettingsLabel()
         if (cloudAccount.signedIn) cloudAccount.favoriteActionLabel(id)
         else if (library.favorite(id)) "取消本机收藏" else "加入本机收藏"
 
-    /** safe13: star state for player 更多设置 / series info. */
+    /** safe13: star state for player 更多设置 / series info.
+     * safe14: use the effective (optimistic) state so a just-tapped
+     * favorite shows 已收藏 immediately, not only after re-entering. */
     private fun favoriteStateLabel(id: String?): String = when {
         id == null -> "☆"
-        cloudAccount.signedIn && cloudAccount.accountFavorite(id) -> "★ 已收藏"
+        cloudAccount.signedIn && cloudAccount.accountFavoriteEffective(id) -> "★ 已收藏"
         !cloudAccount.signedIn && library.favorite(id) -> "★ 已收藏（本机）"
         else -> "☆ 未收藏"
     }
 
-    private fun accountFavoriteAction(series: Series, anchor: View?) {
+    private fun accountFavoriteAction(
+        series: Series,
+        anchor: View?,
+        onDone: (() -> Unit)? = null,
+    ) {
         if (!cloudAccount.signedIn) {
             cloudAccount.show()
             return
@@ -2438,6 +2564,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
             if (scope == cloudAccount.historyScope && cloudAccount.signedIn)
                 cloudAccount.changeFavorite(series, add) { message ->
                     Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                    // safe14: repaint the caller's state in place on completion.
+                    onDone?.invoke()
                 }
         }
         if (add || pending) apply()
@@ -2689,7 +2817,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     })
                     lateinit var updates: TextView
                     updates = setting("检查更新") { updater.checkNow(updates) }
-                    setting("版本更新内容") { Changelog.showHistory(this) }
+                    setting("版本更新历史") { Changelog.showHistory(this) }
                     lateinit var license: TextView
                     license = setting("开源许可") {
                         tvTools.info("开源许可", "本原生版以 GPL-3.0 发布。\n内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：N3urda/hongguoTV。", license)
@@ -2954,6 +3082,16 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 setPadding(0, dp(8), 0, dp(8))
             }
         )
+        // safe14: 热度 + 收藏数 on every series detail (real counters).
+        val detailStats = text(statsLine(data.series.id), 14f, accent).apply {
+            maxLines = 1
+            setPadding(0, 0, 0, dp(8))
+        }
+        info.addView(detailStats)
+        requestStats(data.series.id) {
+            if (detailStats.isAttachedToWindow)
+                detailStats.text = statsLine(data.series.id)
+        }
         val description = data.series.description.ifBlank { "选择剧集开始观看" }
         val synopsis =
             text(description, 14f, muted).apply {
@@ -5039,8 +5177,27 @@ settingsAccountStatus?.text = accountSettingsLabel()
             if (duration > 0) (position * 1000 / duration).toInt().coerceIn(0, 1000) else 0
     }
 
+    /** safe14: paused -> episode/season badge back on; resume -> hide in 3s. */
+    private fun syncBadgeWithPause(paused: Boolean) {
+        if (screen != "player" || !library.showEpisodeBadge) return
+        val data = detail ?: return
+        if (paused) {
+            ensureEpisodeBadge()
+            episodeBadge?.apply {
+                text = episodeBadgeText(data)
+                visibility = View.VISIBLE
+                bringToFront()
+            }
+            main.removeCallbacks(hideEpisodeBadge)
+        } else if (episodeBadge?.visibility == View.VISIBLE) {
+            main.removeCallbacks(hideEpisodeBadge)
+            main.postDelayed(hideEpisodeBadge, 3000)
+        }
+    }
+
     private fun requestPlayback(play: Boolean) {
         requestedAutoplay = play
+        syncBadgeWithPause(!play)
         pausedForLifecycle = !play
         if (play) sleepStopped = false
         if (!play) {
@@ -5284,12 +5441,117 @@ settingsAccountStatus?.text = accountSettingsLabel()
         }
     }
 
+    // ---- safe14: player menu up/down selection （选集/倍速/清晰度/弹幕） ----
+
+    private val menuChoiceTags = setOf("episodes", "speed", "quality", "danmaku")
+
+    private fun menuChoiceOptions(tag: String): List<Int> = when (tag) {
+        "episodes" -> (detail?.episodes?.indices?.toList() ?: listOf(episodeIndex))
+        "speed" -> PlaybackSpeed.options.indices.toList()
+        "quality" -> PlaybackQuality.options
+        else -> listOf(1, 0) // danmaku 开/关
+    }
+
+    private fun menuChoiceCurrent(tag: String): Int = when (tag) {
+        "episodes" -> episodeIndex
+        "speed" -> PlaybackSpeed.options.indexOf(library.playbackSpeed).coerceAtLeast(0)
+        "quality" -> library.maxQuality
+        else -> if (social.danmakuEnabled()) 1 else 0
+    }
+
+    private fun menuChoiceLabel(tag: String, value: Int): String = when (tag) {
+        "episodes" -> "第 ${value + 1} 集"
+        "speed" -> "倍速 ${PlaybackSpeed.label(PlaybackSpeed.options[value])}"
+        "quality" -> "清晰度 ${value}P"
+        else -> if (value == 1) "弹幕 开" else "弹幕 关"
+    }
+
+    private fun showMenuChoiceNotice(text: String) {
+        if (menuChoiceNotice?.parent !== root) {
+            menuChoiceNotice = text("", 15f).apply {
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                background = rounded(Color.argb(200, 11, 15, 21))
+                isFocusable = false
+                visibility = View.GONE
+            }
+            root.addView(
+                menuChoiceNotice,
+                FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    .apply { bottomMargin = dp(110) },
+            )
+        }
+        menuChoiceNotice?.apply {
+            this.text = text
+            visibility = View.VISIBLE
+            bringToFront()
+        }
+        main.removeCallbacks(hideMenuChoiceNotice)
+        main.postDelayed(hideMenuChoiceNotice, 2500)
+    }
+
+    /** Cycle the pending choice for a focused menu item; confirm executes it. */
+    private fun cycleMenuChoice(tag: String, direction: Int, anchor: TextView) {
+        val options = menuChoiceOptions(tag)
+        if (options.isEmpty()) return
+        val current = pendingMenuChoice?.takeIf { it.first == tag }?.second
+            ?: menuChoiceCurrent(tag)
+        val index = options.indexOf(current).let { if (it < 0) 0 else it }
+        val next = options[(index + direction).coerceIn(0, options.lastIndex)]
+        pendingMenuChoice = tag to next
+        if (tag == "speed" || tag == "quality") anchor.text = menuChoiceLabel(tag, next)
+        showMenuChoiceNotice("${menuChoiceLabel(tag, next)} · 确认键执行")
+        showHud()
+    }
+
+    /** Apply a pending up/down choice; false when none (confirm opens the picker). */
+    private fun applyMenuChoice(tag: String, anchor: TextView): Boolean {
+        val pending = pendingMenuChoice?.takeIf { it.first == tag } ?: return false
+        pendingMenuChoice = null
+        when (tag) {
+            "episodes" -> {
+                hidePanel()
+                playSelectedEpisode(pending.second)
+            }
+            "speed" -> {
+                library.playbackSpeed = PlaybackSpeed.options[pending.second]
+                player?.setPlaybackSpeed(library.playbackSpeed)
+                updatePlaybackText()
+                showPanel()
+            }
+            "quality" -> {
+                applyQualityCap(pending.second, inPlayer = true, anchor = anchor)
+                if (screen == "player" && !playError) showPanel()
+            }
+            else -> {
+                social.setDanmakuEnabled(pending.second == 1)
+                showPanel()
+            }
+        }
+        return true
+    }
+
+    /** Shared by the quality picker and menu up/down selection. */
+    private fun applyQualityCap(target: Int, inPlayer: Boolean, anchor: TextView?) {
+        val retryFullHd = target == 1080 && currentRendition?.quality?.let { it in 1 until target } == true
+        val changed = library.maxQuality != target ||
+            (inPlayer && (playError || retryFullHd || qualityRecovery.limited(detail?.episodes?.getOrNull(episodeIndex))))
+        qualityRecovery.clear()
+        recentPlaybackSources.clear()
+        library.maxQuality = target
+        if (!inPlayer && anchor != null) anchor.text = "默认清晰度  ·  ${target}P"
+        if (inPlayer && changed)
+            playEpisode(episodeIndex, if (playError) retryPosition else currentPosition(),
+                if (playError) retryAutoplay else player?.playWhenReady ?: requestedAutoplay)
+    }
+
     private fun showPanel(touch: Boolean = touchControls) {
         seasonBanner?.visibility = View.GONE
         if (playError || recoveryDisplayActive) return
         if (episodePanel != null) { showHud(); return }
         cancelEpisodeSwitch()
         val focusedTag = controls.findFocus()?.tag
+        pendingMenuChoice = null
         panel = true
         setTouchOverlayVisible(touch)
         showHud()
@@ -5322,14 +5584,39 @@ settingsAccountStatus?.text = accountSettingsLabel()
             requestPlayback(play)
             if (!touch) hidePanel()
         }.also { transportPlay = it }
+        // safe14: 选集/倍速/清晰度/弹幕 support up/down selection + confirm
+        // to execute; confirm with no pending choice still opens the picker.
         lateinit var episodes: TextView
-        episodes = item(primary, "选集", "episodes") { showEpisodePanel(episodes) }
+        episodes = item(primary, "选集", "episodes") {
+            if (!applyMenuChoice("episodes", episodes)) showEpisodePanel(episodes)
+        }
         lateinit var speed: TextView
-        speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
+        speed = item(primary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") {
+            if (!applyMenuChoice("speed", speed)) showSpeedPicker(speed)
+        }
         lateinit var qualityButton: TextView
-        qualityButton = item(primary, "清晰度", "quality") { showQualityPicker(qualityButton, true) }
+        qualityButton = item(primary, "清晰度 ${library.maxQuality}P", "quality") {
+            if (!applyMenuChoice("quality", qualityButton)) showQualityPicker(qualityButton, true)
+        }
         lateinit var danmaku: TextView
-        danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
+        danmaku = item(secondary, "弹幕设置", "danmaku") {
+            if (!applyMenuChoice("danmaku", danmaku)) social.settings(danmaku)
+        }
+        listOf(episodes, speed, qualityButton, danmaku).forEach { button ->
+            (button as? PlaybackIconButton)?.onFocusChanged = { focused ->
+                if (focused && !menuHintBubbleShown) {
+                    menuHintBubbleShown = true
+                    showMenuChoiceNotice("可按上下键选择，确认键执行")
+                }
+                if (!focused && pendingMenuChoice?.first == button.tag) {
+                    pendingMenuChoice = null
+                    if (button.tag == "speed")
+                        button.text = "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}"
+                    if (button.tag == "quality")
+                        button.text = "清晰度 ${library.maxQuality}P"
+                }
+            }
+        }
         lateinit var info: TextView
         info = item(secondary, "剧集信息", "series-info") { showSeriesInfo(info) }
         lateinit var more: TextView
@@ -5399,7 +5686,6 @@ settingsAccountStatus?.text = accountSettingsLabel()
             "显示网速 ${if (library.showNetworkSpeed) "开启" else "关闭"}",
             "集数/季数显示 ${if (library.showEpisodeBadge) "开启" else "关闭"}",
             "收藏 ${favoriteStateLabel(detail?.series?.id)}",
-            "点赞 ${if (detail?.series?.id?.let { library.liked(it) } == true) "已点赞 ♥" else "未点赞 ♡"}",
         ), anchor, { choice ->
             main.post {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
@@ -5425,6 +5711,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     13 -> {
                         library.showEpisodeBadge = !library.showEpisodeBadge
                         if (!library.showEpisodeBadge) episodeBadge?.visibility = View.GONE
+                        else if (player?.playWhenReady != true) syncBadgeWithPause(true)
                         showPlaybackSettings(anchor)
                     }
                     14 -> detail?.series?.let { series ->
@@ -5432,15 +5719,6 @@ settingsAccountStatus?.text = accountSettingsLabel()
                         else Toast.makeText(
                             this,
                             if (library.toggle(series)) "已加入本机收藏" else "已取消本机收藏",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        showPlaybackSettings(anchor)
-                    }
-                    15 -> detail?.series?.let { series ->
-                        val liked = library.toggleLiked(series.id)
-                        Toast.makeText(
-                            this,
-                            if (liked) "已点赞 ♥" else "已取消点赞",
                             Toast.LENGTH_SHORT,
                         ).show()
                         showPlaybackSettings(anchor)
@@ -5766,17 +6044,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
     private fun showQualityPicker(anchor: TextView, inPlayer: Boolean) {
         val options = PlaybackQuality.options
         tvTools.choose("全局清晰度上限", options.map { "${it}P" }, anchor, { index ->
-            val target = options[index]
-            val retryFullHd = target == 1080 && currentRendition?.quality?.let { it in 1 until target } == true
-            val changed = library.maxQuality != target ||
-                (inPlayer && (playError || retryFullHd || qualityRecovery.limited(detail?.episodes?.getOrNull(episodeIndex))))
-            qualityRecovery.clear()
-            recentPlaybackSources.clear()
-            library.maxQuality = target
-            if (!inPlayer) anchor.text = "默认清晰度  ·  ${target}P"
-            if (inPlayer && changed)
-                playEpisode(episodeIndex, if (playError) retryPosition else currentPosition(),
-                    if (playError) retryAutoplay else player?.playWhenReady ?: requestedAutoplay)
+            applyQualityCap(options[index], inPlayer, anchor)
         }, selected = options.indexOf(library.maxQuality),
             onBack = if (inPlayer && anchor.tag == "playback-settings") ({ showPlaybackSettings(anchor) }) else null)
     }
@@ -5822,17 +6090,24 @@ settingsAccountStatus?.text = accountSettingsLabel()
             }
         }
         content.addView(badgeLine)
-        // safe13: favorite (star) + like (heart) in series info.
+        // safe14: 热度/收藏数 in series info too (real multi-detail counters).
+        val infoStats = text(statsLine(series.id), 14f, accent).apply {
+            setPadding(dp(10), dp(2), dp(10), dp(6))
+        }
+        content.addView(infoStats)
+        requestStats(series.id) {
+            if (infoStats.isAttachedToWindow) infoStats.text = statsLine(series.id)
+        }
+        // safe13: favorite (star) in series info. safe14: 点赞已去掉；
+        // 收藏状态在操作完成回调里立即重绘（旧版只弹提示、状态不更新）。
         val socialRow = row()
         lateinit var infoFavorite: TextView
-        lateinit var infoLike: TextView
         fun paintInfoSocial() {
             infoFavorite.text = "收藏 ${favoriteStateLabel(series.id)}"
-            infoLike.text =
-                if (library.liked(series.id)) "点赞 ♥ 已点赞" else "点赞 ♡ 未点赞"
         }
         infoFavorite = button("") {
-            if (cloudAccount.signedIn) accountFavoriteAction(series, infoFavorite)
+            if (cloudAccount.signedIn)
+                accountFavoriteAction(series, infoFavorite) { paintInfoSocial() }
             else Toast.makeText(
                 this,
                 if (library.toggle(series)) "已加入本机收藏" else "已取消本机收藏",
@@ -5840,20 +6115,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
             ).show()
             paintInfoSocial()
         }
-        infoLike = button("") {
-            val liked = library.toggleLiked(series.id)
-            Toast.makeText(
-                this,
-                if (liked) "已点赞 ♥" else "已取消点赞",
-                Toast.LENGTH_SHORT,
-            ).show()
-            paintInfoSocial()
-        }
         paintInfoSocial()
-        socialRow.addView(infoFavorite, LinearLayout.LayoutParams(0, -2, 1f).apply {
-            rightMargin = dp(8)
-        })
-        socialRow.addView(infoLike, LinearLayout.LayoutParams(0, -2, 1f))
+        socialRow.addView(infoFavorite, LinearLayout.LayoutParams(0, -2, 1f))
         content.addView(socialRow)
 
         // safe10: two tabs — 简介 (intro + related rows) / 评论与剧评.
@@ -5926,11 +6189,10 @@ settingsAccountStatus?.text = accountSettingsLabel()
             .setPositiveButton("关闭", null)
             .create()
         infoDialog = dialog
-        // safe13: explicit focus path badge -> favorite/like -> tabs.
+        // safe13: explicit focus path badge -> favorite -> tabs.
         infoFavorite.nextFocusUpId = badgeLine.id
-        infoLike.nextFocusUpId = badgeLine.id
         introTab.nextFocusUpId = infoFavorite.id
-        commentsTab.nextFocusUpId = infoLike.id
+        commentsTab.nextFocusUpId = infoFavorite.id
         dialog.setOnDismissListener {
             commentsDispose?.invoke()
             if (wasPlaying && foreground && screen == "player" && requestedAutoplay && !sleepStopped)
@@ -6174,17 +6436,24 @@ settingsAccountStatus?.text = accountSettingsLabel()
             if (!foreground || detail?.series?.id != current.series.id) return@work
             nextSeasonWork = next
             if (next != null) {
+                // safe14: semi-transparent, flush with the very bottom edge,
+                // auto-hide after 10s so it never sits over the subtitles.
                 val banner = text("本季结束后播放《${next.series.title}》 · 取消请按菜单键，或确认打开菜单", 13f).apply {
-                    setPadding(dp(14), dp(9), dp(14), dp(9))
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
-                    background = TvStyle.shape(this@MainActivity, Color.argb(175, 12, 18, 28))
+                    setTextColor(Color.argb(220, 235, 235, 235))
+                    background = TvStyle.shape(this@MainActivity, Color.argb(105, 12, 18, 28))
                 }
                 seasonBanner = banner
-                root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-                    setMargins(dp(24), 0, dp(24), dp(20))
-                })
+                root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
                 updateSeasonBanner()
+                main.postDelayed({
+                    if (seasonBanner === banner) {
+                        (banner.parent as? ViewGroup)?.removeView(banner)
+                        seasonBanner = null
+                    }
+                }, 10_000)
             }
         }, { if (token == seasonGeneration) { seasonPending = false; nextSeasonWork = null } })
     }
@@ -6504,6 +6773,24 @@ settingsAccountStatus?.text = accountSettingsLabel()
             if (playerModalOpen()) {
                 if (key == KeyEvent.KEYCODE_BACK) playerBackPress = null
                 return super.dispatchKeyEvent(event)
+            }
+            // safe14: menu open + focus on 选集/倍速/清晰度/弹幕 -> up/down
+            // cycles the option (confirm executes; see applyMenuChoice).
+            if (panel && !playError && episodePanel == null &&
+                (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)
+            ) {
+                val focused = currentFocus as? TextView
+                val tag = focused?.tag as? String
+                if (focused != null && tag != null && tag in menuChoiceTags) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        cycleMenuChoice(
+                            tag,
+                            if (key == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1,
+                            focused,
+                        )
+                    }
+                    return true
+                }
             }
             if (panel && !playError && event.action == KeyEvent.ACTION_DOWN) showHud()
             if (key == KeyEvent.KEYCODE_BACK) {

@@ -19,6 +19,8 @@ internal class DiscoveryScreen(
     private val more: (Series, View) -> Unit,
     private val fetch:
         (DiscoverySelection, DiscoveryCursor?, (FilteredDiscoveryPage?, Throwable?) -> Unit) -> Unit,
+    // safe14: append 🔥热度 to a card badge (async fill by the owner).
+    private val heat: (Series, TextView) -> Unit = { _, _ -> },
 ) : LinearLayout(context) {
     private val types = LinearLayout(context)
     private val groups = LinearLayout(context).apply { orientation = VERTICAL }
@@ -86,6 +88,7 @@ internal class DiscoveryScreen(
                     (recycled as? CatalogPosterCard ?: CatalogPosterCard(context)).apply {
                         show(item)
                         cover(image, item.cover)
+                        heat(item, badge)
                     }
                 },
                 { item -> state.position = item.id to 0 },

@@ -788,6 +788,36 @@ constructor(
         return null
     }
 
+    /** safe14: batch 热度/收藏数 for card lists; one multi-detail call per 20 ids. */
+    fun seriesStatsBatch(ids: List<String>): Map<String, SeriesStats> {
+        val valid = ids.distinct().filter { it.matches(Regex("[0-9]{1,30}")) }
+        val result = synchronized(statsCache) { statsCache.filterKeys { it in valid } }
+            .toMutableMap()
+        for (batch in valid.filterNot { it in result }.chunked(20)) {
+            val signed = signer.sign(
+                "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/multi-detail/v1/",
+                VendorConstants.device + mapOf(
+                    "book_id" to batch.joinToString(","),
+                    "book_type" to "2",
+                ),
+            )
+            val body = text(signed.url, signed)
+            if (body.isBlank()) continue
+            val rows = JSONObject(body).optJSONArray("data") ?: continue
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = row.optString("book_id")
+                if (id !in batch) continue
+                result[id] = SeriesStats.parse(row)
+            }
+        }
+        synchronized(statsCache) {
+            statsCache.putAll(result)
+            while (statsCache.size > 200) statsCache.remove(statsCache.keys.first())
+        }
+        return result
+    }
+
     /** Known related works are useful even when the upstream search service is unavailable. */
     fun relatedProducerWorks(producer: Producer, current: Series): List<Series> {
         val candidates = listOf(current) + related(current.id).filterNot { it.upcoming }.map { it.series }

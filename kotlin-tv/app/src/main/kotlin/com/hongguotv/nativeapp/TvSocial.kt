@@ -198,6 +198,14 @@ class TvSocial(
             setOnClickListener { action() }
         }
 
+    /** safe14: direct danmaku on/off for the player menu up/down selection. */
+    fun danmakuEnabled(): Boolean = prefs.getBoolean("enabled", true)
+
+    fun setDanmakuEnabled(value: Boolean) {
+        prefs.edit().putBoolean("enabled", value).apply()
+        overlay?.invalidate()
+    }
+
     fun settings(anchor: View) {
         dialog?.dismiss()
         val d = Dialog(activity)
@@ -392,7 +400,7 @@ class TvSocial(
         body.addView(label("评论与剧评", 18f))
         val tabs = LinearLayout(activity)
         body.addView(tabs)
-        val status = label("匿名读取 · 点赞数量只读", 12f)
+        val status = label("匿名读取", 12f)
         body.addView(status)
         val scroll = ScrollView(activity)
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -429,7 +437,7 @@ class TvSocial(
                     }
                 }
             card.addView(
-                label("$author  ·  赞 ${row.optLong("likes")}  ·  $date", 12f).apply {
+                label(if (date.isBlank()) author else "$author  ·  $date", 12f).apply {
                     setTextColor(TvStyle.muted)
                     setPadding(0, 0, 0, dp(4))
                 }

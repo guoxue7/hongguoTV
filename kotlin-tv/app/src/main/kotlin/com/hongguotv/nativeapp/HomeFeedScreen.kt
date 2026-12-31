@@ -36,8 +36,6 @@ internal class HomeFeedScreen(
     private val saveProgress: (WatchProgress, Int, Boolean) -> Unit = { _, _, _ -> },
     private val decoderMode: (String) -> VideoDecoderMode = { VideoDecoderMode.AUTOMATIC },
     private val autoQualityDowngrade: Boolean = true,
-    private val like: (Series, View) -> Unit = { _, _ -> },
-    private val likeLabel: (String) -> String = { "♡ 点赞" },
 ) : LinearLayout(activity), Closeable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newFixedThreadPool(2)
@@ -101,6 +99,8 @@ internal class HomeFeedScreen(
     private lateinit var relatedButton: TextView
     private var describedId: String? = null
     private val relatedCounts = linkedMapOf<String, Pair<Int, Int>>()
+    // safe14: released-season totals for the right info panel （共Z季）.
+    private val seasonTotals = linkedMapOf<String, Int>()
     private var relatedProbe: Runnable? = null
     private var relatedScope: RequestScope? = null
     private var relatedJob: java.util.concurrent.Future<*>? = null
@@ -120,7 +120,12 @@ internal class HomeFeedScreen(
                     if (!closed && active && state.current?.id == series.id && relatedScope === requestScope && rows != null) {
                         relatedCounts[series.id] = rows.size to rows.count { it.upcoming }
                         while (relatedCounts.size > 12) relatedCounts.remove(relatedCounts.keys.first())
+                        // Only released seasons count; a lone season shows 共1季.
+                        seasonTotals[series.id] =
+                            RelatedWorks.seasonTotals(series, rows).second
+                        while (seasonTotals.size > 12) seasonTotals.remove(seasonTotals.keys.first())
                         paintActions()
+                        describe()
                     }
                 }
             }
@@ -129,7 +134,7 @@ internal class HomeFeedScreen(
     private val title = label("发现下一部好剧", 25f)
     private val meta = label("随心看", 13f, TvVisual.accent)
     private val intro = label("左右换剧，当前作品自动连播。", 15f, TvStyle.muted)
-    // safe13: right-panel counters — 热度 / ☆收藏数 / 💬评论数 / ♥点赞状态.
+    // safe13: right-panel counters — 热度 / ☆收藏数 / 💬评论数. safe14: 点赞已去掉。
     private val statsHeat = label("", 14f, TvVisual.accent)
     private val statsRow = label("", 14f, TvStyle.muted)
     private val statsCache = linkedMapOf<String, Pair<SeriesStats?, Long?>>()
@@ -143,7 +148,6 @@ internal class HomeFeedScreen(
     private val buttons = mutableListOf<TextView>()
     private val watchButton: TextView
     private lateinit var favoriteButton: TextView
-    private lateinit var likeButton: TextView
     private val recommendButton: TextView
     private val comicButton: TextView
     private val realButton: TextView
@@ -282,20 +286,12 @@ internal class HomeFeedScreen(
         addView(carousel, lp(-1, 0).apply { weight = 1f })
         watchButton =
             button("播放全集") { openCurrent() }
-        // safe13: favorite/like toggle in place without pausing playback.
+        // safe13: favorite toggle in place without pausing playback.
         favoriteButton =
             button("☆ 收藏") {
                 state.current?.let {
                     favorite(it, favoriteButton)
                     paintActions()
-                }
-            }
-        likeButton =
-            button("♡ 点赞") {
-                state.current?.let {
-                    like(it, likeButton)
-                    paintActions()
-                    paintStats()
                 }
             }
         relatedButton = button("相关剧集 / 预约") {
@@ -307,7 +303,7 @@ internal class HomeFeedScreen(
                 related(it, relatedButton)
             }
         }
-        buttons += listOf(watchButton, favoriteButton, likeButton, relatedButton)
+        buttons += listOf(watchButton, favoriteButton, relatedButton)
         buttons.forEachIndexed { index, b ->
             actions.addView(
                 b,
@@ -326,7 +322,7 @@ internal class HomeFeedScreen(
         positionLabel.gravity = Gravity.CENTER
         positionLabel.setPadding(0, 0, 0, 0)
         addView(positionLabel, lp(-1, dp(24)))
-        addView(label("← → 换剧 · OK 暂停/继续 · ↓ 全集/收藏/点赞 · ↑ 分类", 12f, TvStyle.muted).apply {
+        addView(label("← → 换剧 · OK 暂停/继续 · ↓ 全集/收藏 · ↑ 分类", 12f, TvStyle.muted).apply {
             gravity = Gravity.CENTER
         }, lp(-1, dp(24)))
         stage.nextFocusLeftId = stage.id
@@ -558,8 +554,6 @@ internal class HomeFeedScreen(
         stage.contentDescription = "左右换剧，下键进入操作，确定$primaryAction"
         watchButton.isEnabled = state.current != null
         favoriteButton.isEnabled = state.current != null
-        likeButton.isEnabled = state.current != null
-        likeButton.text = state.current?.let { likeLabel(it.id) } ?: "♡ 点赞"
         val relatedCount = state.current?.id?.let { relatedCounts[it] }
         relatedButton.isEnabled = state.current != null && relatedCount?.first != 0
         relatedButton.text = when {
@@ -630,8 +624,6 @@ internal class HomeFeedScreen(
             parts += "☆ 收藏 ${SeriesStats.formatCount(stats.collectCount)}"
         if (comments != null)
             parts += "💬 评论 ${SeriesStats.formatCount(comments)}"
-        // No official like-count field exists; show the like state, not a number.
-        parts += likeLabel(series.id)
         statsRow.text = parts.joinToString("   ")
     }
 
@@ -655,9 +647,13 @@ internal class HomeFeedScreen(
         meta.text =
             if (series == null) "随心看"
             else
-                listOf("第 ${state.episodeIndex + 1} 集", series.badge, series.tags)
-                    .filter(String::isNotBlank)
-                    .joinToString(" · ")
+                listOf(
+                    "第 ${state.episodeIndex + 1} 集",
+                    series.badge,
+                    // safe14: 共Z季 after 集数， once related works confirm it.
+                    seasonTotals[series.id]?.let { "共${it}季" } ?: "",
+                    series.tags,
+                ).filter(String::isNotBlank).joinToString(" · ")
         intro.text =
             series?.description?.ifBlank { "当前剧集自动连续播放，左右切换其他作品。" } ?: "选择漫剧或真人剧，左右换一部，找到想追的故事。"
         tag.text = if (state.recommendation) "推荐 · 随心看" else "${state.category.label}推荐 · 随心看"

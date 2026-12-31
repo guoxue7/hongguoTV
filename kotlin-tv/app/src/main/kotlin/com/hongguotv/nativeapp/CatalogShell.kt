@@ -72,7 +72,7 @@ internal class CatalogShell(
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(if (compact) 6 else 10), dp(8), dp(if (compact) 6 else 10))
             compoundDrawablePadding = dp(9)
-            setCompoundDrawablesWithIntrinsicBounds(TvGlyph(3, dp(18), TvStyle.muted), null, null, null)
+            setCompoundDrawablesWithIntrinsicBounds(TvGlyph(16, dp(18), TvStyle.muted), null, null, null)
             setOnFocusChangeListener { _, _ -> paintNavigation(this) }
             setOnClickListener { account(this) }
             paintNavigation(this)

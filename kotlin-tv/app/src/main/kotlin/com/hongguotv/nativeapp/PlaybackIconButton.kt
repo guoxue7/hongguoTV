@@ -8,12 +8,17 @@ import android.widget.TextView
 
 /** Icon-only transport control; text remains the accessible action name. */
 internal class PlaybackIconButton(context: Context, private val action: String) : TextView(context) {
+    /** safe14: owner hook (menu hint bubble) without replacing paintFocus. */
+    var onFocusChanged: ((Boolean) -> Unit)? = null
     init {
         id = generateViewId()
         isFocusable = true
         isFocusableInTouchMode = false
         isClickable = true
-        setOnFocusChangeListener { _, _ -> paintFocus() }
+        setOnFocusChangeListener { _, focused ->
+            paintFocus()
+            onFocusChanged?.invoke(focused)
+        }
         paintFocus()
     }
     private fun paintFocus() {

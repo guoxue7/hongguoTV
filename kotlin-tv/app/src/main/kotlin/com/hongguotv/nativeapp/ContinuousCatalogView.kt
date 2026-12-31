@@ -443,6 +443,7 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
 
     fun show(item: Series, position: RankPosition? = null) {
         title.text = item.title
+        badge.tag = item.id
         val rankLabel = position?.rank?.let { "第 $it 名" }.orEmpty()
         badge.text = listOf(rankLabel, position?.heat?.takeIf { it.isNotBlank() } ?: item.badge)
             .filter(String::isNotBlank).joinToString(" · ")
@@ -453,7 +454,6 @@ internal class CatalogPosterCard(context: Context) : LinearLayout(context) {
                     item.badge,
                     item.tags,
                     position?.heat.orEmpty(),
-                    position?.metrics.orEmpty(),
                 )
                 .filter { it.isNotBlank() }
                 .joinToString("，")

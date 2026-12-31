@@ -13,6 +13,17 @@ import android.widget.TextView
 internal object Changelog {
     // safe12: every entry carries its release date, shown in the popup and history.
     val entries: List<Triple<String, String, List<String>>> = listOf(
+        Triple("0.16.49-safe14", "2027-01-01", listOf(
+            "左下角切换账号图标改为两个重叠人头，与「我的」区分",
+            "随心看右侧信息增加共几季；找剧、我的、首页热门发现的剧集显示热度；剧集详情显示热度与收藏数",
+            "每季最后一集的下一季提示改为半透明、贴屏幕最底部，只显示 10 秒，不再挡字幕",
+            "去掉所有点赞功能与显示",
+            "「版本更新内容」改为「版本更新历史」",
+            "修复观看历史同步进账号：上传不再被账号资料读取状态挡住，失败自动重试并提示，登录/切换后自动补传本机较新的历史",
+            "修复剧集信息里点收藏后状态不立即更新",
+            "暂停时恢复左上角集数/季数显示",
+            "播放菜单中选集、倍速、清晰度、弹幕可用上下键选择、确认键执行；确认键进入选项窗口保留",
+        )),
         Triple("0.16.48-safe13", "2026-12-31", listOf(
             "检查更新窗口增加网络不稳定提示；更新记录弹窗焦点直接落在「知道了」",
             "播放不流畅时先自动切换为尝试兼容硬解，小字提醒；仍不流畅再提示降低分辨率",
@@ -85,11 +96,11 @@ internal object Changelog {
         if (prefs.getString("lastSeenVersion", null) == current) return
         prefs.edit().putString("lastSeenVersion", current).apply()
         val entry = entries.firstOrNull { it.first == current } ?: return
-        show(activity, "版本更新内容 · $current", listOf(entry))
+        show(activity, "版本更新历史 · $current", listOf(entry))
     }
 
     fun showHistory(activity: Activity) =
-        show(activity, "版本更新内容", entries)
+        show(activity, "版本更新历史", entries)
 
     private fun show(activity: Activity, title: String, shown: List<Triple<String, String, List<String>>>) {
         val density = activity.resources.displayMetrics.density

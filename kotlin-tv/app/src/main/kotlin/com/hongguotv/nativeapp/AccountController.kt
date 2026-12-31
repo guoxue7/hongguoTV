@@ -228,6 +228,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     private var lastUpload = 0L
     private var lastEpisode = ""
     private var pending: Pair<CloudProgress, Int>? = null
+    // safe14: uploads queue instead of overwriting each other (backfill bursts).
+    private val uploadQueue = ArrayDeque<Pair<CloudProgress, Int>>()
+    private var lastUploadFailureToast = 0L
     private var lastProgress: Pair<CloudProgress, Int>? = null
     private var draining = false
     private var dialog: AlertDialog? = null
@@ -336,6 +339,10 @@ class AccountController(private val activity: Activity, private val play: (Cloud
 
     fun accountFavorite(id: String) = signedIn && favorites.rows.any { it.series.id == id }
 
+    /** safe14: optimistic state — a just-tapped favorite counts immediately. */
+    fun accountFavoriteEffective(id: String): Boolean =
+        signedIn && (unconfirmedFavorites[id] ?: favorites.rows.any { it.series.id == id })
+
     fun favoriteNeedsRefresh(id: String) = id in unconfirmedFavorites
 
     fun favoriteTarget(id: String) = unconfirmedFavorites[id] ?: !accountFavorite(id)
@@ -355,6 +362,9 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         val pending = unconfirmedFavorites[series.id]
         if (pending != null && pending != add) { done("上次操作正在同步"); return }
         val token = generation
+        // safe14: optimistic — UI shows the target state at once; rolled back
+        // below if the write was never attempted and failed.
+        if (pending == null) unconfirmedFavorites[series.id] = add
         favorites = favorites.copy(loading = true, message = "正在更新收藏…")
         changed()
         worker.execute {
@@ -394,7 +404,8 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                         text
                     },
                     {
-                        if (attempted) unconfirmedFavorites[series.id] = add
+                        if (attempted || pending != null) unconfirmedFavorites[series.id] = add
+                        else unconfirmedFavorites.remove(series.id)
                         val text = if (attempted || pending != null) "收藏暂未同步" else "收藏未完成，请重试"
                         favorites = favorites.copy(loading = false, message = text)
                         text
@@ -1064,6 +1075,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         lastEpisode = ""
         lastProgress = null
         pending = null
+        uploadQueue.clear()
         draining = false
         changed()
         toast("已登录 ${account.nickname}")
@@ -1227,7 +1239,11 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         busy = true
         val token = generation
         worker.execute {
-            if (closed || token != generation) return@execute
+            if (closed || token != generation) {
+                // safe14: never leave busy stuck true after an account switch.
+                main.post { busy = false }
+                return@execute
+            }
             val result = runCatching(action)
             main.post {
                 if (closed || token != generation) return@post
@@ -1255,8 +1271,20 @@ class AccountController(private val activity: Activity, private val play: (Cloud
                     worker.execute { runCatching { store.upsert(account, user) } }
                 }
                 historyLoaded = true
-                history =
-                    rows.distinctBy { it.series.id }.sortedByDescending { it.updatedAt }.take(50)
+                // safe14: merge, don't overwrite — local rows newer than the
+                // server copy (upload pending/just done) or recently watched
+                // and not yet on the server must survive a refresh.
+                val server = rows.distinctBy { it.series.id }
+                val serverById = server.associateBy { it.series.id }
+                val recentCutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+                val localKept = history.filter { local ->
+                    val remote = serverById[local.series.id]
+                    if (remote == null) local.updatedAt >= recentCutoff
+                    else local.updatedAt > remote.updatedAt
+                }
+                history = (localKept + server.filter { row ->
+                    localKept.none { it.series.id == row.series.id }
+                }).sortedByDescending { it.updatedAt }.take(50)
                 status = "已读取 ${rows.size} 部云端观看记录"
                 changed()
                 if (after != null) after()
@@ -1411,6 +1439,7 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         acceptedReservations.clear()
         pendingReservations.clear()
         pending = null
+        uploadQueue.clear()
         lastProgress = null
         draining = false
         http.dispatcher.cancelAll()
@@ -1438,7 +1467,11 @@ class AccountController(private val activity: Activity, private val play: (Cloud
     }
 
     fun upload(progress: CloudProgress, episodes: Int, force: Boolean) {
-        val account = credentials?.takeIf { profile != null } ?: return
+        // safe14: gate on credentials only. The old profile!=null gate meant
+        // that if the startup profile/history refresh failed, every history
+        // upload was silently dropped for the whole session while favorites
+        // (credentials-only) kept working — history never reached the account.
+        val account = credentials ?: return
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && progress.episodeId == lastEpisode && now - lastUpload < 30000) return
         lastUpload = now
@@ -1453,29 +1486,55 @@ class AccountController(private val activity: Activity, private val play: (Cloud
         main.post { if (!closed && token == generation) changed() }
         pending = progress to episodes
         lastProgress = pending
+        // Queue (newest per series wins) so backfill bursts don't overwrite.
+        uploadQueue.removeAll { it.first.series.id == progress.series.id }
+        uploadQueue.addLast(progress to episodes)
         if (draining) return
         draining = true
         drain(account, generation)
     }
 
     private fun drain(account: AccountCredentials, token: Int) {
-        val next = pending
-        if (closed || token != generation) return
+        if (closed || token != generation) {
+            draining = false
+            return
+        }
+        val next = uploadQueue.firstOrNull()
         if (next == null) {
             draining = false
             return
         }
-        pending = null
         worker.execute {
-            val result = runCatching {
-                if (!closed && token == generation) client.upload(account, next.first, next.second)
+            var failure: Throwable? = null
+            // safe14: retry transient upload failures instead of dropping them.
+            for (attempt in 0..2) {
+                if (closed || token != generation) break
+                if (attempt > 0) Thread.sleep(if (attempt == 1) 3000 else 8000)
+                if (closed || token != generation) break
+                failure = runCatching {
+                    client.upload(account, next.first, next.second)
+                }.exceptionOrNull()
+                if (failure == null) break
             }
             main.post {
                 if (closed) return@post
-                if (token == generation)
-                    status =
-                        if (result.isSuccess) "播放进度已上传（请在手机端核对续播）"
-                        else "进度上传失败：${safeError(result.exceptionOrNull()!!)}"
+                if (token != generation) {
+                    draining = false
+                    return@post
+                }
+                uploadQueue.remove(next)
+                if (pending == next) pending = uploadQueue.firstOrNull()
+                if (failure == null) {
+                    status = "播放进度已上传（请在手机端核对续播）"
+                } else {
+                    status = "进度上传失败：${safeError(failure)}"
+                    // Surface it (throttled) instead of failing silently.
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastUploadFailureToast > 60_000) {
+                        lastUploadFailureToast = now
+                        toast("观看历史同步失败，稍后会自动重试")
+                    }
+                }
                 drain(account, token)
             }
         }
