@@ -101,7 +101,7 @@ class PosterCoverFillTest {
                 items = (1..18).map { Series("$it", "找剧作品$it", badge = "全80集") }
             }
         val screen =
-            DiscoveryScreen(activity, state, upper, { _, _ -> }, {}, { _, _ -> }) { _, _, _ -> }
+            DiscoveryScreen(activity, state, upper, { _, _ -> }, {}, { _, _ -> }, fetch = { _, _, _ -> })
         try {
             activity.setContentView(screen)
             screen.start(false)

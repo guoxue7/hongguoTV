@@ -67,8 +67,8 @@ class TvUsabilityTest {
         var selected = -1
         val selector = EpisodeSelectorView(
             org.robolectric.RuntimeEnvironment.getApplication(),
-            count = 12, current = 0, group = 0, lastWatched = null, lastCompleted = false,
-            onGroup = {}, onJump = { _, _ -> }, onSelect = { selected = it },
+            count = 12, current = 0, lastWatched = null, lastCompleted = false,
+            onJump = { _, _ -> }, onSelect = { selected = it },
             columns = 5, touchMode = true,
         )
         val second = selector.episodes[1]
