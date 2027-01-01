@@ -17,8 +17,8 @@ class AppUpdatesTest {
     private val bytes = "signed-apk-test-bytes".toByteArray()
     private val metadataUrl = "${AppUpdate.RELEASES}/latest/download/update.json"
     private fun json() = JSONObject().put("schema", 1).put("packageName", "com.hongguotv.nativeapp")
-        .put("versionCode", 10001).put("versionName", "0.9.0+1").put("minSdk", 26).put("tag", "kotlin-v0.9.0-build.1")
-        .put("apk", JSONObject().put("name", "hongguotv-kotlin-0.9.0-build.1-android8.apk").put("size", bytes.size)
+        .put("versionCode", 10128).put("versionName", "0.16.49-safe14").put("minSdk", 23).put("tag", "v0.16.49-safe14")
+        .put("apk", JSONObject().put("name", "hongguo-0.16.49-safe14.apk").put("size", bytes.size)
             .put("sha256", MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }))
     private fun update() = AppUpdate.parse(json().toString())
     private fun withFile(block: (File) -> Unit) {
@@ -36,14 +36,14 @@ class AppUpdatesTest {
         route = route,
     )
 
-    private fun automaticUrls(origin: String) =
-        listOf(origin, "https://ghfast.top/$origin", "https://gh-proxy.org/$origin")
+    // Updates come from GitHub official hosts only; no third-party mirrors.
+    private fun automaticUrls(origin: String) = listOf(origin)
 
     @Test fun audioPackageIsSelectedByAndroidVersion() {
         val metadata = json().put("minSdk", 21)
-        metadata.getJSONObject("apk").put("name", "hongguotv-kotlin-0.16.2-android5.apk")
+        metadata.getJSONObject("apk").put("name", "hongguo-0.16.2-android5.apk")
         metadata.put("platformApk", JSONObject(metadata.getJSONObject("apk").toString())
-            .put("name", "hongguotv-kotlin-0.16.2-android6.apk"))
+            .put("name", "hongguo-0.16.2-android6.apk"))
         for (sdk in listOf(21, 22)) {
             val result = AppUpdate.parse(metadata.toString(), sdk)
             assertTrue(result.fileName.endsWith("android5.apk"))
@@ -59,10 +59,10 @@ class AppUpdatesTest {
     }
 
     @Test fun invalidPlatformPackageIsRejected() {
-        for (changes in listOf("name" to "../evil.apk", "name" to "hongguotv-kotlin-0.16.2-android5.apk",
+        for (changes in listOf("name" to "../evil.apk", "name" to "hongguo-0.16.2-android5.apk",
             "sha256" to "bad", "size" to 0)) {
             val data = json().put("platformApk", JSONObject(json().getJSONObject("apk").toString())
-                .put("name", "hongguotv-kotlin-0.16.2-android6.apk").put(changes.first, changes.second))
+                .put("name", "hongguo-0.16.2-android6.apk").put(changes.first, changes.second))
             assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(data.toString(), 30) }
         }
     }
@@ -74,40 +74,34 @@ class AppUpdatesTest {
         }
         assertEquals(listOf(metadataUrl), urls)
     }
-    @Test fun automaticMetadataTriesBothMirrorsAfterNetworkAndFormatFailures() {
+    @Test fun automaticMetadataRetriesGitHubOfficialOnly() {
         val urls = mutableListOf<String>()
+        var calls = 0
         repository { url ->
             urls += url
-            when (url) {
-                metadataUrl -> throw IOException("timeout")
-                "https://ghfast.top/$metadataUrl" -> "<html>error</html>".toByteArray()
-                else -> json().toString().toByteArray()
-            }
+            if (++calls == 1) throw IOException("timeout")
+            json().toString().toByteArray()
         }.use {
             assertEquals(update(), it.latest())
         }
-        assertEquals(automaticUrls(metadataUrl), urls)
+        // Retried on the same official URL; never a third-party mirror.
+        assertEquals(listOf(metadataUrl, metadataUrl), urls)
     }
-    @Test fun corruptApkFallsBackAndVerifiesNextRoute() = withFile { file ->
+    @Test fun corruptApkIsRejectedWithoutMirrorFallback() = withFile { file ->
         val urls = mutableListOf<String>()
         repository { url ->
             urls += url
-            if (url.startsWith("https://gh-proxy.org/")) bytes else ByteArray(bytes.size)
+            ByteArray(bytes.size)
         }.use {
-            it.download(update(), file) {}
+            assertThrows(IOException::class.java) { it.download(update(), file) {} }
         }
         assertEquals(automaticUrls(update().downloadUrl), urls)
-        assertTrue(UpdateFiles.verify(file, update()))
+        assertFalse(UpdateFiles.verify(file, update()))
         assertFalse(File(file.path + ".part").exists())
     }
 
-    @Test fun manualRoutesUseOnlyTheSelectedSourceForMetadataAndApk() {
-        val prefixes = mapOf(
-            AppUpdateRoute.GITHUB to "",
-            AppUpdateRoute.GHFAST to "https://ghfast.top/",
-            AppUpdateRoute.GH_PROXY to "https://gh-proxy.org/",
-        )
-        for ((route, prefix) in prefixes) withFile { file ->
+    @Test fun everyRouteUsesGitHubOfficialOnlyForMetadataAndApk() {
+        for (route in AppUpdateRoute.values()) withFile { file ->
             val urls = mutableListOf<String>()
             repository(route = { route }) { url ->
                 urls += url
@@ -117,17 +111,12 @@ class AppUpdatesTest {
                 source.download(update, file) {}
                 assertTrue(UpdateFiles.verify(file, update))
             }
-            assertEquals(listOf(prefix + metadataUrl, prefix + update().downloadUrl), urls)
+            assertEquals(listOf(metadataUrl, update().downloadUrl), urls)
         }
-    }
-
-    @Test fun failedManualRouteDoesNotStartFallback() {
-        val urls = mutableListOf<String>()
-        repository(route = { AppUpdateRoute.GHFAST }) { url ->
-            urls += url
-            throw IOException("timeout")
-        }.use { assertThrows(IOException::class.java) { it.latest() } }
-        assertEquals(listOf("https://ghfast.top/$metadataUrl"), urls)
+        // Stored preferences from mirror-era builds resolve to GitHub.
+        assertEquals(AppUpdateRoute.GITHUB, AppUpdateRoute.fromPreference("GHFAST"))
+        assertEquals(AppUpdateRoute.GITHUB, AppUpdateRoute.fromPreference("GH_PROXY"))
+        assertEquals(AppUpdateRoute.GITHUB, AppUpdateRoute.fromPreference(null))
     }
 
     @Test fun cancellationDoesNotStartFallback() {
@@ -139,19 +128,19 @@ class AppUpdatesTest {
     }
     @Test fun onlyHigherCompatibleVersionsAreUpdates() {
         val update = update()
-        assertTrue(update.newerThan(9, 26)); assertFalse(update.newerThan(10001, 36)); assertFalse(update.newerThan(10002, 36)); assertFalse(update.newerThan(9, 25))
+        assertTrue(update.newerThan(9, 26)); assertFalse(update.newerThan(10128, 36)); assertFalse(update.newerThan(10129, 36)); assertFalse(update.newerThan(9, 22))
     }
     @Test fun legacyAndroidReceivesOnlyCompatibleUpdates() {
         val o = json().put("minSdk", 21)
-        o.getJSONObject("apk").put("name", "hongguotv-kotlin-0.10.0-android5.apk")
+        o.getJSONObject("apk").put("name", "hongguo-0.10.0-android5.apk")
         val update = AppUpdate.parse(o.toString())
         for (sdk in listOf(21, 22, 23, 24, 25, 26, 36)) assertTrue(update.newerThan(9, sdk))
         assertFalse(update.newerThan(9, 20))
-        assertFalse(update.newerThan(10001, 21))
+        assertFalse(update.newerThan(10128, 21))
         for (sdk in listOf(19, 20)) assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(o.put("minSdk", sdk).toString()) }
     }
     @Test fun downloadUrlUsesOnlyFixedRepositoryAndValidatedNames() {
-        assertEquals("https://github.com/N3urda/hongguoTV/releases/download/kotlin-v0.9.0-build.1/hongguotv-kotlin-0.9.0-build.1-android8.apk", update().downloadUrl)
+        assertEquals("https://github.com/guoxue7/hongguoTV/releases/download/v0.16.49-safe14/hongguo-0.16.49-safe14.apk", update().downloadUrl)
         for (value in listOf("../../bad.apk", "evil.apk", "https://example.com/evil.apk", "hongguotv-kotlin-1/2-android8.apk")) {
             val o = json(); o.getJSONObject("apk").put("name", value)
             assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(o.toString()) }
