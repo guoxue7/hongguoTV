@@ -2,6 +2,11 @@ name: Build and release 红果
 on:
   push:
     branches: [main]
+    # Pure CI/test changes must not cut a duplicate app release
+    # (same versionName, higher versionCode, spurious TV update prompt).
+    paths-ignore:
+      - '.github/workflows/**'
+      - 'kotlin-tv/tools/**'
   workflow_dispatch:
 permissions:
   contents: write
