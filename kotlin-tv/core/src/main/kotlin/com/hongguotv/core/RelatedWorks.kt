@@ -125,7 +125,7 @@ object RelatedWorks {
     /** safe12 badge text, e.g. 「23/105集，3/8季」; unknown totals degrade. */
     fun episodeBadge(episode: Int, episodeTotal: Int, season: Int, seasonTotal: Int): String {
         val episodes = if (episodeTotal > 0) "$episode/${episodeTotal}集" else "第${episode}集"
-        return if (seasonTotal > 1) "$episodes，$season/${seasonTotal}季"
+        return if (seasonTotal > season) "$episodes，$season/${seasonTotal}季"
         else if (season > 1) "$episodes，第${season}季"
         else episodes
     }
@@ -213,7 +213,10 @@ object RelatedWorks {
             val tagged = taggedSeason(row)
             val season = tagged ?: row.seasonIndex.takeIf { it > 0 } ?: marker(row.series.title)?.second ?: 1
             !row.upcoming && row.series.id != current.id &&
-                (tagged == null || season > currentSeason)
+                // Same-series rows must be a later season, never an earlier
+                // one replayed; other related works may follow regardless.
+                if (stem(row.series.title) == currentStem) season > currentSeason
+                else tagged == null || season > currentSeason
         }
     }
 

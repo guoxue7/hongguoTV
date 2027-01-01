@@ -154,9 +154,11 @@ class AppUpdateRepository internal constructor(
     }
 
     override fun latest(): AppUpdate {
+        val startGeneration = generation.get()
         try {
             return fetchUpdateJson("${AppUpdate.RELEASES}/latest/download/update.json")
         } catch (error: IOException) {
+            if (generation.get() != startGeneration) throw error
             if (Thread.currentThread().isInterrupted) throw error
             // Fallback: ask the official GitHub API for the latest release and
             // fetch its update.json asset from github.com.

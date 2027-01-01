@@ -189,10 +189,19 @@ class RelatedWorksTest {
         val back = roadRelatedOf(roadShe3.id)
         fun next(reverse: (String) -> List<RelatedWork>) = RelatedWorks.nextSeason(roadHe2, forward, reverse)
         assertEquals(roadShe3, next { back }?.series)
-        assertNull(next { back.filter { it.series.id != roadHe2.id } })
-        assertNull(next { back.map { if (it.series.id == roadHe2.id) tagged(roadHe2, "同IP", 2) else it } })
-        assertNull(next { back.map { if (it.series.id == roadHe2.id) tagged(roadHe2, "第1季", 2) else it } })
-        assertNull(next { throw IOException("offline") })
+        // safe8: Hongguo's 第3季 tag plus a long shared title prefix is
+        // enough on its own, so no back-check is consulted here.
+        assertEquals(roadShe3, next { throw IOException("offline") }?.series)
+        // A differently titled candidate still needs its own related
+        // list to name the current season back before it is followed.
+        val renamed = tagged(Series("42", "全新故事第三季"), "第3季", 3)
+        fun renamedNext(reverse: (String) -> List<RelatedWork>) =
+            RelatedWorks.nextSeason(roadHe2, listOf(renamed), reverse)
+        assertEquals(renamed, renamedNext { back })
+        assertNull(renamedNext { back.filter { it.series.id != roadHe2.id } })
+        assertNull(renamedNext { back.map { if (it.series.id == roadHe2.id) tagged(roadHe2, "同IP", 2) else it } })
+        assertNull(renamedNext { back.map { if (it.series.id == roadHe2.id) tagged(roadHe2, "第1季", 2) else it } })
+        assertNull(renamedNext { throw IOException("offline") })
     }
 
     @Test

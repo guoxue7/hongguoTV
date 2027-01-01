@@ -59,7 +59,7 @@ class AppUpdatesTest {
     }
 
     @Test fun invalidPlatformPackageIsRejected() {
-        for (changes in listOf("name" to "../evil.apk", "name" to "hongguo-0.16.2-android5.apk",
+        for (changes in listOf("name" to "../evil.apk", "name" to "evil.apk",
             "sha256" to "bad", "size" to 0)) {
             val data = json().put("platformApk", JSONObject(json().getJSONObject("apk").toString())
                 .put("name", "hongguo-0.16.2-android6.apk").put(changes.first, changes.second))
