@@ -7,6 +7,7 @@ on:
     paths-ignore:
       - '.github/workflows/**'
       - 'kotlin-tv/tools/**'
+      - 'kotlin-tv/**/src/test/**'
   workflow_dispatch:
 permissions:
   contents: write
