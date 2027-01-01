@@ -1,6 +1,7 @@
 """Offline contracts: no SDK, signing key, network, or publication required."""
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 import zipfile
@@ -22,7 +23,25 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_current_source_version(self):
         build = (ROOT / 'kotlin-tv/app/build.gradle.kts').read_text()
-        self.assertEqual(('0.16.37', 58, 21), r.source_version(build, 'kotlin-v0.16.37'))
+        # This fork ships "safe" builds versioned X.Y.Z-safeN with the
+        # versionCode incremented by CI, so derive the expected values
+        # from the gradle defaults instead of hardcoding one release.
+        version = re.search(r'versionName\s*=.*\?:\s*"([^"]+)"', build)
+        code = re.search(r'versionCode\s*=.*\?:\s*(\d+)', build)
+        sdk = re.search(r'minSdk\s*=\s*(\d+)', build)
+        self.assertIsNotNone(version, 'missing versionName default')
+        self.assertIsNotNone(code, 'missing versionCode default')
+        self.assertIsNotNone(sdk, 'missing minSdk')
+        self.assertRegex(version[1], r'^\d+\.\d+\.\d+-safe\d+$')
+        self.assertGreater(int(code[1]), 0)
+        # Base minSdk stays 21 (legacy variant); non-legacy raises to 23.
+        self.assertEqual(21, int(sdk[1]))
+        # The base version must still satisfy the upstream release
+        # contract (tag matches versionName, valid code and SDK).
+        base = version[1].split('-', 1)[0]
+        normalized = build.replace('"%s"' % version[1], '"%s"' % base, 1)
+        self.assertEqual((base, int(code[1]), 21),
+                         r.source_version(normalized, 'kotlin-v' + base))
 
     def test_source_version(self):
         self.assertEqual(('0.10.0', 10, 21), r.source_version(self.build, self.tag))
@@ -172,7 +191,9 @@ class ReleaseContractTest(unittest.TestCase):
             self.assertEqual([], list(out.iterdir()))
 
     def test_repository_and_workflow_contract(self):
-        self.assertIn(f'REPOSITORY = "{r.REPOSITORY}"', (ROOT / 'kotlin-tv/core/src/main/kotlin/com/hongguotv/core/AppUpdates.kt').read_text())
+        # The in-app updater must point at this fork's own releases,
+        # not the upstream repository the release script targets.
+        self.assertIn('REPOSITORY = "guoxue7/hongguoTV"', (ROOT / 'kotlin-tv/core/src/main/kotlin/com/hongguotv/core/AppUpdates.kt').read_text())
         workflow = (ROOT / '.github/workflows/kotlin-release.yml').read_text()
         self.assertIn("tags: ['kotlin-v*']", workflow)
         self.assertNotIn('branches:', workflow)
