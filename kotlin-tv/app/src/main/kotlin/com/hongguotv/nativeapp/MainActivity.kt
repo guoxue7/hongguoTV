@@ -6966,6 +6966,13 @@ settingsAccountStatus?.text = accountSettingsLabel()
      * TVs without a 4K mode keep the current resolution.
      */
     private fun applyDisplayMode(notify: Boolean = false) {
+        // Display.Mode / preferredDisplayModeId need API 23; the legacy
+        // variant still supports API 21-22, where 4K stays unavailable.
+        if (Build.VERSION.SDK_INT < 23) {
+            if (notify && library.display4k)
+                Toast.makeText(this, "当前系统版本不支持 4K 显示模式", Toast.LENGTH_LONG).show()
+            return
+        }
         val mode = if (library.display4k) {
             @Suppress("DEPRECATION")
             windowManager.defaultDisplay?.supportedModes
