@@ -13,6 +13,15 @@ import android.widget.TextView
 internal object Changelog {
     // safe12: every entry carries its release date, shown in the popup and history.
     val entries: List<Triple<String, String, List<String>>> = listOf(
+        Triple("0.16.50-safe15", "2027-01-03", listOf(
+            "修复进入应用左上角图标显示不全（图标留边并避开电视过扫描裁切区）",
+            "剧集信息里始终显示热度与收藏数，读取失败会自动重试，不再空白",
+            "收藏按钮只显示五角星与未收藏/已收藏，不再带「收藏」二字",
+            "修复切换到下一季后底部「本季结束后播放」提示一直不消失",
+            "发布前增加自动测试检查：测试不通过不发布新版",
+            "播放时长按确认键以最快倍速（3×）播放，松开恢复原倍速；短按仍是暂停/打开菜单",
+            "设置-播放新增「4K 显示」开关（默认关）：界面与视频按 4K 输出，片源最高 1080P 时为放大显示，非原生 4K 片源",
+        )),
         Triple("0.16.49-safe14", "2027-01-01", listOf(
             "左下角切换账号图标改为两个重叠人头，与「我的」区分",
             "随心看右侧信息增加共几季；找剧、我的、首页热门发现的剧集显示热度；剧集详情显示热度与收藏数",

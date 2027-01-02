@@ -288,7 +288,7 @@ internal class HomeFeedScreen(
             button("播放全集") { openCurrent() }
         // safe13: favorite toggle in place without pausing playback.
         favoriteButton =
-            button("☆ 收藏") {
+            button("☆ 未收藏") {
                 state.current?.let {
                     favorite(it, favoriteButton)
                     paintActions()
@@ -563,7 +563,7 @@ internal class HomeFeedScreen(
             else -> "相关剧集 ${relatedCount.first} 部"
         }
         if (!relatedButton.isEnabled && relatedButton.hasFocus()) watchButton.requestFocus()
-        favoriteButton.text = state.current?.let { favoriteLabel(it.id) } ?: "☆ 收藏"
+        favoriteButton.text = state.current?.let { favoriteLabel(it.id) } ?: "☆ 未收藏"
         recommendButton.isSelected = state.recommendation
         comicButton.isSelected = !state.recommendation && state.category == DramaCategory.COMIC
         realButton.isSelected = !state.recommendation && state.category == DramaCategory.REAL

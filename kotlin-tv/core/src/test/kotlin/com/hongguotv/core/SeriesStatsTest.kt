@@ -42,4 +42,19 @@ class SeriesStatsTest {
         val restored = LibraryBackup.decode(LibraryBackup.encode(index.snapshot()))
         assertEquals(setOf("456"), restored.liked)
     }
+
+    @Test
+    fun statsLineAlwaysShowsHeatSlot() {
+        // safe15: 热度 must never be silently blank in series info.
+        assertEquals("🔥 热度 …   ☆ 收藏 …", SeriesStats.line(null, exhausted = false))
+        assertEquals("🔥 热度 暂无   ☆ 收藏 暂无", SeriesStats.line(null, exhausted = true))
+        assertEquals(
+            "🔥 热度 1686.7万   ☆ 收藏 31.6万",
+            SeriesStats.line(SeriesStats(16866701, 316215), exhausted = false),
+        )
+        assertEquals(
+            "🔥 热度 暂无   ☆ 收藏 暂无",
+            SeriesStats.line(SeriesStats(0, 0), exhausted = false),
+        )
+    }
 }

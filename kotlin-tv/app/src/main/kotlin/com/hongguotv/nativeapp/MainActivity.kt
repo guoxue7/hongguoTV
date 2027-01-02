@@ -558,11 +558,14 @@ class MainActivity : Activity() {
     private val hideEpisodeBadge = Runnable { episodeBadge?.visibility = View.GONE }
     private var seasonTotalsCache: Pair<String, Pair<Int, Int>>? = null
     // safe14: 热度/收藏数 cache + coalesced batch loading for cards/details.
+    // safe15: a failed/empty batch no longer marks ids attempted forever
+    // (that left 剧集信息 热度 blank for the whole session); missing ids
+    // retry up to 3 times with backoff, then show 暂无.
     private val seriesStatsCache = linkedMapOf<String, SeriesStats>()
-    private val seriesStatsAttempted = mutableSetOf<String>()
+    private val seriesStatsAttempts = mutableMapOf<String, Int>()
     private val seriesStatsWaiters = mutableMapOf<String, MutableList<() -> Unit>>()
     private var historyBackfillScope = -1
-    private val flushSeriesStats = Runnable {
+    private val flushSeriesStats: Runnable = Runnable {
         val ids = seriesStatsWaiters.keys.filter { it !in seriesStatsCache }
         if (ids.isEmpty()) {
             val waiters = seriesStatsWaiters.values.flatten()
@@ -576,19 +579,34 @@ class MainActivity : Activity() {
             main.post {
                 if (isDestroyed) return@post
                 seriesStatsCache.putAll(fetched)
-                seriesStatsAttempted += ids
                 while (seriesStatsCache.size > 200)
                     seriesStatsCache.remove(seriesStatsCache.keys.first())
-                val waiters = ids.flatMap { seriesStatsWaiters.remove(it).orEmpty() }
-                // Ids queued while fetching flush on their own debounce.
-                waiters.forEach { it() }
+                var retry = false
+                ids.forEach { id ->
+                    if (id in seriesStatsCache) {
+                        seriesStatsAttempts.remove(id)
+                        seriesStatsWaiters.remove(id).orEmpty().forEach { it() }
+                    } else {
+                        val attempts = (seriesStatsAttempts[id] ?: 0) + 1
+                        seriesStatsAttempts[id] = attempts
+                        if (attempts >= 3) {
+                            seriesStatsWaiters.remove(id).orEmpty().forEach { it() }
+                        } else retry = true
+                    }
+                }
+                // Missing ids stay queued and retry; ids queued while
+                // fetching flush on their own debounce.
+                if (retry) {
+                    main.removeCallbacks(flushSeriesStats)
+                    main.postDelayed(flushSeriesStats, 1500)
+                }
             }
         }
     }
 
     /** Load 热度/收藏数 for [id] (coalesced); [done] runs on the main thread. */
     private fun requestStats(id: String, done: () -> Unit) {
-        if (id in seriesStatsCache || id in seriesStatsAttempted) {
+        if (id in seriesStatsCache || (seriesStatsAttempts[id] ?: 0) >= 3) {
             done()
             return
         }
@@ -606,16 +624,11 @@ class MainActivity : Activity() {
         seriesStatsCache[id]?.heat?.takeIf { it > 0 }
             ?.let { " · 🔥${SeriesStats.formatCount(it)}" } ?: ""
 
-    /** Detail/info stats line; placeholder until loaded, empty if unavailable. */
-    private fun statsLine(id: String): String {
-        val stats = seriesStatsCache[id]
-            ?: return if (id in seriesStatsAttempted) "" else "🔥 热度 … · ☆ 收藏 …"
-        val parts = mutableListOf<String>()
-        if (stats.heat > 0) parts += "🔥 热度 ${SeriesStats.formatCount(stats.heat)}"
-        if (stats.collectCount > 0)
-            parts += "☆ 收藏 ${SeriesStats.formatCount(stats.collectCount)}"
-        return parts.joinToString("   ")
-    }
+    /** Detail/info stats line; 热度 slot always present (safe15). */
+    private fun statsLine(id: String): String = SeriesStats.line(
+        seriesStatsCache[id],
+        exhausted = (seriesStatsAttempts[id] ?: 0) >= 3,
+    )
     private var networkHintShown = false
     private var networkHintDialog: AlertDialog? = null
     private var networkHintActionTaken = false
@@ -630,6 +643,32 @@ class MainActivity : Activity() {
     private var diskPrefetchDoneFor: String? = null
     private var stutterNotice: TextView? = null
     private val hideStutterNotice = Runnable { stutterNotice?.visibility = View.GONE }
+    // safe15: long-press confirm = fastest speed while held.
+    private var confirmPressPending = false
+    private var confirmLongPressActive = false
+    private var confirmPrevSpeed = 1f
+    private val confirmLongPress = Runnable {
+        if (!confirmPressPending || screen != "player" || playerModalOpen() ||
+            playerControlsOpen() || playError) return@Runnable
+        val p = player ?: return@Runnable
+        if (!p.isPlaying) return@Runnable
+        confirmPrevSpeed = p.playbackParameters.speed
+        confirmLongPressActive = true
+        p.setPlaybackSpeed(PlaybackSpeed.options.max())
+        showStutterNotice("${PlaybackSpeed.label(PlaybackSpeed.options.max())} 快进中 · 松开恢复")
+        main.removeCallbacks(hideStutterNotice)
+    }
+
+    private fun endConfirmLongPress() {
+        main.removeCallbacks(confirmLongPress)
+        confirmPressPending = false
+        if (confirmLongPressActive) {
+            confirmLongPressActive = false
+            player?.setPlaybackSpeed(confirmPrevSpeed)
+            stutterNotice?.visibility = View.GONE
+            updatePlaybackText()
+        }
+    }
     private val wifiHintCheck = Runnable { maybeShowNetworkHint(wifiBandReason()) }
     private val stallGuard = PlaybackStallGuard()
     private var lastPlaybackDiagnosticAt = 0L
@@ -972,6 +1011,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 startupApplied = true
             }
             if (!isDestroyed) AccountSettings.migrateSeriesAutoplay(this, library)
+            if (!isDestroyed) applyDisplayMode()
             if (!isDestroyed && foreground) {
                 showCatalog(load = true)
                 refreshAccountSection()
@@ -1377,9 +1417,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     },
                     { id -> when {
                         cloudAccount.signedIn && cloudAccount.accountFavoriteEffective(id) -> "★ 已收藏"
-                        cloudAccount.signedIn -> "☆ 收藏"
+                        cloudAccount.signedIn -> "☆ 未收藏"
                         library.favorite(id) -> "★ 已收藏"
-                        else -> "☆ 收藏"
+                        else -> "☆ 未收藏"
                     } },
                     PublicFeedBackend(
                         playbackMaxQuality(),
@@ -2627,6 +2667,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
             AccountSettings.save(this, current, library)
         }
         AccountSettings.markApplied(this, current)
+        applyDisplayMode()
         TvStyle.load(this)
         catalogShell = null
         if (InterfaceScale.read(this) != scaleBefore) recreate()
@@ -2755,6 +2796,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     toggle("常驻播放进度", library.alwaysShowProgress) { library.alwaysShowProgress = it }
                     toggle("显示网速", library.showNetworkSpeed) { library.showNetworkSpeed = it }
                     toggle("播放时显示集数/季数", library.showEpisodeBadge) { library.showEpisodeBadge = it }
+                    toggle("4K 显示", library.display4k) {
+                        library.display4k = it
+                        applyDisplayMode(notify = true)
+                        applyVideoSurfaceSize()
+                    }
+                    content.addView(text("开启后界面与视频按 4K（3840×2160）输出；红果片源最高 1080P，视频为放大到 4K 显示，不是原生 4K 片源。电视不支持 4K 模式时保持当前分辨率。", 14f, muted))
                     toggle("自动连播", library.autoNext) { library.autoNext = it }
                     toggle("跨季自动连播（需开启自动连播）", library.seasonAutoplay) { library.seasonAutoplay = it }
                     toggle("看完整部后自动接相关剧单下一部（需开启自动连播）", library.seriesAutoplay) { library.seriesAutoplay = it }
@@ -3469,6 +3516,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
                 }
             playerView = view
             root.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            applyVideoSurfaceSize()
             view.post { if (playerView === view) applyVideoRotation() }
             persistentBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
@@ -5685,7 +5733,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
             "播放方向 ${if (library.portraitPlayback) "竖屏" else "横屏"}",
             "显示网速 ${if (library.showNetworkSpeed) "开启" else "关闭"}",
             "集数/季数显示 ${if (library.showEpisodeBadge) "开启" else "关闭"}",
-            "收藏 ${favoriteStateLabel(detail?.series?.id)}",
+            favoriteStateLabel(detail?.series?.id),
         ), anchor, { choice ->
             main.post {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
@@ -6103,7 +6151,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
         val socialRow = row()
         lateinit var infoFavorite: TextView
         fun paintInfoSocial() {
-            infoFavorite.text = "收藏 ${favoriteStateLabel(series.id)}"
+            infoFavorite.text = favoriteStateLabel(series.id)
         }
         infoFavorite = button("") {
             if (cloudAccount.signedIn)
@@ -6406,11 +6454,18 @@ settingsAccountStatus?.text = accountSettingsLabel()
         )
     }
 
+    // safe15: explicit hide runnable so the 10s timer can be cancelled
+    // and re-armed deterministically instead of orphaned anonymous posts.
+    private val hideSeasonBanner = Runnable {
+        seasonBanner?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        seasonBanner = null
+    }
+
     private fun cancelNextSeason() {
         seasonGeneration++
         seasonPending = false
-        seasonBanner?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        seasonBanner = null
+        main.removeCallbacks(hideSeasonBanner)
+        hideSeasonBanner.run()
         nextSeasonWork = null
     }
 
@@ -6427,7 +6482,16 @@ settingsAccountStatus?.text = accountSettingsLabel()
     }
 
     private fun offerNextSeason(current: Detail) {
-        if (!library.seasonAutoplay || !library.autoNext || seasonSuppressed || seasonPending || !foreground) return
+        // safe15 root cause: tick() calls maybePrepareSeason every second
+        // and this had no already-resolved guard, so a new banner was
+        // stacked each round; only the newest was ever removed and the
+        // orphans stayed on screen after switching to the next season.
+        if (!SeasonBanner.shouldOffer(
+                library.seasonAutoplay, library.autoNext, seasonSuppressed,
+                seasonPending, foreground,
+                alreadyResolved = nextSeasonWork != null,
+                bannerShowing = seasonBanner != null,
+            )) return
         seasonPending = true
         val token = ++seasonGeneration
         work({ RelatedWorks.nextSeason(current.series, repository.related(current.series.id)) { repository.related(it) } }, { next ->
@@ -6445,15 +6509,12 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     setTextColor(Color.argb(220, 235, 235, 235))
                     background = TvStyle.shape(this@MainActivity, Color.argb(105, 12, 18, 28))
                 }
+                main.removeCallbacks(hideSeasonBanner)
+                hideSeasonBanner.run()
                 seasonBanner = banner
                 root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
                 updateSeasonBanner()
-                main.postDelayed({
-                    if (seasonBanner === banner) {
-                        (banner.parent as? ViewGroup)?.removeView(banner)
-                        seasonBanner = null
-                    }
-                }, 10_000)
+                main.postDelayed(hideSeasonBanner, SeasonBanner.SHOW_MILLIS)
             }
         }, { if (token == seasonGeneration) { seasonPending = false; nextSeasonWork = null } })
     }
@@ -6467,6 +6528,9 @@ settingsAccountStatus?.text = accountSettingsLabel()
             playbackText.text = "正在加载下一季…"
             work({ repository.detail(next.series) }, { result ->
                 if (token == seasonGeneration && foreground && !seasonSuppressed) {
+                    // safe15: next season is starting; the banner's job is done.
+                    main.removeCallbacks(hideSeasonBanner)
+                    hideSeasonBanner.run()
                     detailCloudProgress = null
                     detail = result
                     episodeIndex = 0
@@ -6851,17 +6915,36 @@ settingsAccountStatus?.text = accountSettingsLabel()
                             KeyEvent.KEYCODE_DPAD_DOWN,
                         )
                 ) {
+                    // safe15: confirm short press = pause/menu (on release);
+                    // holding it >=450ms plays at the fastest speed until
+                    // released, which restores the previous speed and does
+                    // not toggle pause. Panels/modals never reach here.
+                    if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
+                        when (event.action) {
+                            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                                playerShortcutKeys.add(key)
+                                confirmPressPending = true
+                                main.removeCallbacks(confirmLongPress)
+                                main.postDelayed(confirmLongPress, 450)
+                            }
+                            KeyEvent.ACTION_UP -> {
+                                val wasLongPress = confirmLongPressActive
+                                val wasPending = confirmPressPending
+                                endConfirmLongPress()
+                                if (!wasLongPress && wasPending && !event.isCanceled) {
+                                    togglePlayback()
+                                    showPanel()
+                                }
+                            }
+                        }
+                        return true
+                    }
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         if (key !in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT))
                             playerShortcutKeys.add(key)
                         when (key) {
                             KeyEvent.KEYCODE_DPAD_LEFT -> seek(-1, event.repeatCount)
                             KeyEvent.KEYCODE_DPAD_RIGHT -> seek(1, event.repeatCount)
-                            KeyEvent.KEYCODE_DPAD_CENTER,
-                            KeyEvent.KEYCODE_ENTER -> if (event.repeatCount == 0) {
-                                togglePlayback()
-                                showPanel()
-                            }
                             KeyEvent.KEYCODE_DPAD_DOWN -> if (event.repeatCount == 0) skipEpisode(1, event.downTime)
                             KeyEvent.KEYCODE_DPAD_UP -> if (event.repeatCount == 0) skipEpisode(-1, event.downTime)
                             else -> showHud()
@@ -6872,6 +6955,36 @@ settingsAccountStatus?.text = accountSettingsLabel()
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * safe15: 4K 显示开关 (default off, per account). On: request the
+     * TV's 3840x2160 display mode for the whole window (UI renders at
+     * 4K) and size the video surface to 4K. Hongguo sources top out at
+     * 1080P, so video is upscaled to 4K output — not native 4K.
+     * TVs without a 4K mode keep the current resolution.
+     */
+    private fun applyDisplayMode(notify: Boolean = false) {
+        val mode = if (library.display4k) {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.supportedModes
+                ?.filter { it.physicalWidth >= 3840 && it.physicalHeight >= 2160 }
+                ?.maxWithOrNull(compareBy({ it.refreshRate }, { it.physicalWidth }))
+        } else null
+        val attrs = window.attributes
+        val target = mode?.modeId ?: 0
+        if (attrs.preferredDisplayModeId != target) {
+            attrs.preferredDisplayModeId = target
+            window.attributes = attrs
+        }
+        if (notify && library.display4k && mode == null)
+            Toast.makeText(this, "电视不支持 4K 显示模式，已保持当前分辨率", Toast.LENGTH_LONG).show()
+    }
+
+    private fun applyVideoSurfaceSize() {
+        val surface = playerView?.videoSurfaceView as? android.view.SurfaceView ?: return
+        if (library.display4k) surface.holder.setFixedSize(3840, 2160)
+        else surface.holder.setSizeFromLayout()
     }
 
     private fun applyPlaybackOrientation() {
@@ -6961,6 +7074,7 @@ settingsAccountStatus?.text = accountSettingsLabel()
 
     override fun onPause() {
         cancelEpisodeSwitch()
+        endConfirmLongPress()
         playerShortcutKeys.clear()
         playerBackPress = null
         gradualPreloader?.pause()

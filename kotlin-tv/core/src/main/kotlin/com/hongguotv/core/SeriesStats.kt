@@ -29,6 +29,21 @@ data class SeriesStats(
             else -> trim(value / 100_000_000.0) + "亿"
         }
 
+        /**
+         * safe15: detail / series-info stats line. 热度 is important data,
+         * so the slot is always present: placeholder while loading,
+         * 暂无 only after retries are exhausted or the official counter
+         * is genuinely zero — never silently blank.
+         */
+        fun line(stats: SeriesStats?, exhausted: Boolean): String {
+            if (stats == null)
+                return if (exhausted) "🔥 热度 暂无   ☆ 收藏 暂无"
+                else "🔥 热度 …   ☆ 收藏 …"
+            val heat = if (stats.heat > 0) formatCount(stats.heat) else "暂无"
+            val collect = if (stats.collectCount > 0) formatCount(stats.collectCount) else "暂无"
+            return "🔥 热度 $heat   ☆ 收藏 $collect"
+        }
+
         private fun trim(value: Double): String {
             val text = String.format(java.util.Locale.US, "%.1f", value)
             return if (text.endsWith(".0")) text.dropLast(2) else text

@@ -51,15 +51,20 @@ internal class CatalogShell(
         setBackgroundColor(TvStyle.background)
         val horizontal = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         addView(horizontal, LayoutParams(-1, -1))
-        rail.setPadding(dp(12), dp(if (compact) 12 else 20), dp(12), dp(if (compact) 12 else 16))
+        // safe15: overscan-safe insets — the brand art fills its bitmap
+        // edge to edge, so keep it well inside the TV safe area or the
+        // top-left icon looks clipped on entry.
+        rail.setPadding(dp(16), dp(if (compact) 16 else 28), dp(12), dp(if (compact) 16 else 20))
         rail.setBackgroundColor(TvStyle.background)
         rail.addView(ImageView(context).apply {
             setImageResource(R.drawable.brand_mark)
             scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             contentDescription = "红果TV"
             isFocusable = false
             (drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = false
-        }, LinearLayout.LayoutParams(-1, dp(if (compact) 40 else 56)).apply { bottomMargin = dp(if (compact) 12 else 24) })
+        }, LinearLayout.LayoutParams(-1, dp(if (compact) 40 else 52)).apply { bottomMargin = dp(if (compact) 12 else 24) })
         accountButton = TextView(context).apply {
             id = View.generateViewId()
             text = "登录账号"

@@ -101,6 +101,13 @@ class Library(context: Context) {
             viewing = viewing.copy(portraitPlayback = value)
             put("portraitPlayback", value)
         }
+    /** safe15: 4K 显示开关，默认关，随账号快照同步。 */
+    var display4k: Boolean
+        get() = viewing.display4k
+        set(value) {
+            viewing = viewing.copy(display4k = value)
+            put("display4k", value)
+        }
     /** 固定播放线路；AUTO 表示按健康度自动轮换。设置立即对所有会话生效。 */
     internal var playbackRoute: PlaybackRouteTag
         get() = viewing.playbackRoute
@@ -387,7 +394,7 @@ class Library(context: Context) {
     private val settingKeys = listOf(
         "startupTab", "startupPage", "homeAutoplay", "clockMode", "seasonAutoplay",
         "videoDecoderMode", "forceSoftwareDecoding", "autoQualityDowngrade",
-        "portraitPlayback", "playbackRouteTag", "seriesAutoplay", "showNetworkSpeed", "showEpisodeBadge",
+        "portraitPlayback", "playbackRouteTag", "seriesAutoplay", "showNetworkSpeed", "showEpisodeBadge", "display4k",
         "quality", "playbackSpeed", "autoNext", "contentType", "frameMode",
         "videoRotation", "alwaysShowProgress",
     )
@@ -406,6 +413,7 @@ class Library(context: Context) {
         values["seriesAutoplay"] = viewing.seriesAutoplay
         values["showNetworkSpeed"] = viewing.showNetworkSpeed
         values["showEpisodeBadge"] = viewing.showEpisodeBadge
+        values["display4k"] = viewing.display4k
         if (isLoaded) {
             val settings = state().settings
             values["quality"] = settings.quality

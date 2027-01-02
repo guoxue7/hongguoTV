@@ -23,6 +23,8 @@ internal data class ViewingPreferences(
     val showNetworkSpeed: Boolean = false,
     // safe12: episode/season badge at each episode start, default ON.
     val showEpisodeBadge: Boolean = true,
+    // safe15: 4K display mode (UI + video surface upscale), default OFF.
+    val display4k: Boolean = false,
 ) {
     fun initialTab(): Int = startupPage
     companion object {
@@ -45,6 +47,7 @@ internal data class ViewingPreferences(
                 values["seriesAutoplay"] as? Boolean ?: true,
                 values["showNetworkSpeed"] as? Boolean ?: false,
                 values["showEpisodeBadge"] as? Boolean ?: true,
+                values["display4k"] as? Boolean ?: false,
             )
         }
     }

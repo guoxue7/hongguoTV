@@ -8,6 +8,7 @@ on:
       - '.github/workflows/**'
       - 'kotlin-tv/tools/**'
       - 'kotlin-tv/**/src/test/**'
+      - 'docs/**'
   workflow_dispatch:
 permissions:
   contents: write
@@ -15,7 +16,28 @@ concurrency:
   group: hongguo-release
   cancel-in-progress: false
 jobs:
+  # safe15 测试检查门禁 (docs/TEST_AGENT.md): contract tests + core unit
+  # tests + lint + debug build must all pass before any release is cut.
+  test:
+    name: Test gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release metadata contract tests
+        run: python3 -m unittest discover -s kotlin-tv/tools -p 'test_*.py'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Core unit tests, lint, debug build
+        run: ./kotlin-tv/gradlew -p kotlin-tv :core:test :app:lintDebug :app:assembleDebug --console=plain
   build:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
