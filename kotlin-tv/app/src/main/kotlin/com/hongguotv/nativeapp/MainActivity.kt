@@ -6922,7 +6922,8 @@ settingsAccountStatus?.text = accountSettingsLabel()
                     if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
                         when (event.action) {
                             KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
-                                playerShortcutKeys.add(key)
+                                // Not added to playerShortcutKeys: that set
+                                // swallows the ACTION_UP we need on release.
                                 confirmPressPending = true
                                 main.removeCallbacks(confirmLongPress)
                                 main.postDelayed(confirmLongPress, 450)
